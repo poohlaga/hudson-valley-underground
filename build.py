@@ -93,7 +93,7 @@ def shell(active, body, generated):
 
 
 def row_by_date(e):
-    pick = e.get("status") in ("Going", "Interested")
+    pick = e.get("highlight") in ("Going", "Interested")
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["venue"])}</span>'
     artist = f'<span class="artist">{x(e["artist"])}</span>'
@@ -106,7 +106,7 @@ def row_by_date(e):
 
 
 def row_by_venue(e):
-    pick = e.get("status") in ("Going", "Interested")
+    pick = e.get("highlight") in ("Going", "Interested")
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["date"])}</span>'
     artist = f'<span class="artist">{x(e["artist"])}</span>'

@@ -19,7 +19,7 @@ SHEET_ID = os.environ["SHEET_ID"]
 CREDENTIALS_FILE = os.path.join(os.path.dirname(__file__), "service_account.json")
 CACHE_FILE = os.path.join(os.path.dirname(__file__), "scrape_cache.json")
 CACHE_TTL_HOURS = 12
-SHEET_HEADER = ["Venue", "Artist", "Date", "Support", "Ticket Link", "Status", "Last Scraped"]
+SHEET_HEADER = ["Venue", "Artist", "Date", "Support", "Ticket Link", "Highlight", "Last Scraped"]
 
 HEADERS = {
     "User-Agent": (
@@ -52,10 +52,10 @@ def _scrape_squarespace(url):
             if h3:
                 support = h3.get_text(strip=True)
 
-        ticket_el = article.find(
-            "a",
-            href=lambda h: h and h.startswith("http"),
-            string=lambda s: s and "ticket" in s.lower(),
+        ticket_el = next(
+            (a for a in article.find_all("a", href=lambda h: h and h.startswith("http"))
+             if "ticket" in a.get_text(strip=True).lower()),
+            None,
         )
         ticket_link = ticket_el["href"] if ticket_el else None
 
@@ -66,6 +66,137 @@ def _scrape_squarespace(url):
 
 def scrape_assembly_kingston(url):
     return _scrape_squarespace(url)
+
+
+def scrape_tubbys(url):
+    # Use Dice/external ticket link when present, otherwise fall back to event page.
+    soup = _fetch(url)
+    events = []
+    for article in soup.find_all("article", class_="eventlist-event"):
+        title_el = article.select_one("h1.eventlist-title a.eventlist-title-link")
+        artist = title_el.get_text(strip=True) if title_el else None
+        date_el = article.select_one("time.event-date")
+        date = date_el["datetime"] if date_el else None
+        desc_el = article.select_one("div.eventlist-description .sqs-html-content")
+        support = None
+        if desc_el:
+            h3 = desc_el.find("h3")
+            if h3:
+                support = h3.get_text(strip=True)
+        ticket_el = next(
+            (a for a in article.find_all("a", href=lambda h: h and h.startswith("http"))
+             if "ticket" in a.get_text(strip=True).lower()),
+            None,
+        )
+        if ticket_el:
+            ticket_link = ticket_el["href"]
+        else:
+            href = title_el.get("href", "") if title_el else ""
+            ticket_link = ("https://www.tubbyskingston.com" + href) if href.startswith("/") else href or None
+        if artist:
+            events.append(_event(artist, date, support, ticket_link))
+    return events
+
+
+def scrape_lucky_dog(url):
+    # No external ticket links — link to event page directly.
+    soup = _fetch(url)
+    events = []
+    for article in soup.find_all("article", class_="eventlist-event"):
+        title_el = article.select_one("h1.eventlist-title a.eventlist-title-link")
+        artist = title_el.get_text(strip=True) if title_el else None
+        date_el = article.select_one("time.event-date")
+        date = date_el["datetime"] if date_el else None
+        desc_el = article.select_one("div.eventlist-description .sqs-html-content")
+        support = None
+        if desc_el:
+            h3 = desc_el.find("h3")
+            if h3:
+                support = h3.get_text(strip=True)
+        href = title_el.get("href", "") if title_el else ""
+        event_link = ("https://www.luckydogbeacon.com" + href) if href.startswith("/") else href or None
+        if artist:
+            events.append(_event(artist, date, support, event_link))
+    return events
+
+
+def scrape_the_falcon(url):
+    """The Falcon (Marlboro, NY) — Webflow CMS site. Homepage w-dyn-list contains all
+    upcoming shows. select-show divs carry the year; show-wrapper divs carry the link.
+    """
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+
+    # Build artist -> date string (with year) from dropdown items
+    date_by_artist = {}
+    for s in soup.find_all("div", class_="select-show"):
+        text = s.get_text(strip=True)
+        if " - " in text:
+            artist, date_part = text.rsplit(" - ", 1)
+            date_by_artist[artist.strip()] = date_part.strip()
+
+    events = []
+    for item in soup.find_all("div", class_="show-wrapper"):
+        h3 = item.find("h3")
+        if not h3:
+            continue
+        artist = h3.get_text(strip=True)
+        date_str = date_by_artist.get(artist, "")
+        link_el = item.find("a", href=re.compile(r"^/shows/"))
+        event_link = ("https://www.liveatthefalcon.com" + link_el["href"]) if link_el else None
+        events.append(_event(artist, date_str, None, event_link))
+    return events
+
+
+def scrape_industrial_arts(url):
+    """Industrial Arts Brewing (Beacon) — Mahina Event Calendar Shopify app.
+    Public API: https://mahina.app/app/hybridtonic.myshopify.com
+    Dates are UTC ISO strings; convert to America/New_York.
+    """
+    from zoneinfo import ZoneInfo
+    tz_et = ZoneInfo("America/New_York")
+    r = requests.get("https://mahina.app/app/hybridtonic.myshopify.com", headers=HEADERS, timeout=15)
+    r.raise_for_status()
+    events = []
+    for e in r.json().get("events", []):
+        if e.get("isRecurring"):
+            continue
+        artist = e.get("title", "").strip()
+        if not artist:
+            continue
+        start_utc = e.get("startDate", "")
+        if start_utc:
+            dt_utc = datetime.fromisoformat(start_utc.replace("Z", "+00:00"))
+            date_str = dt_utc.astimezone(tz_et).strftime("%Y-%m-%d")
+        else:
+            date_str = ""
+        links = e.get("tickets", {}).get("links", [])
+        ticket_link = next((l["link"] for l in links if l.get("link")), None)
+        events.append(_event(artist, date_str, None, ticket_link))
+    return events
+
+
+def scrape_the_grand(url):
+    # Events are on /happening, not /calendar. No external ticket links — link to event page.
+    soup = _fetch("https://thegrandcroton.com/happening")
+    events = []
+    for article in soup.find_all("article", class_="eventlist-event"):
+        title_el = article.select_one("h1.eventlist-title a.eventlist-title-link")
+        artist = title_el.get_text(strip=True) if title_el else None
+        date_el = article.select_one("time.event-date")
+        date = date_el["datetime"] if date_el else None
+        desc_el = article.select_one("div.eventlist-description .sqs-html-content")
+        support = None
+        if desc_el:
+            h3 = desc_el.find("h3")
+            if h3:
+                support = h3.get_text(strip=True)
+        href = title_el.get("href", "") if title_el else ""
+        event_link = ("https://thegrandcroton.com" + href) if href.startswith("/") else href or None
+        if artist:
+            events.append(_event(artist, date, support, event_link))
+    return events
 
 
 def scrape_levon_helm(url):
@@ -106,33 +237,79 @@ def scrape_bearsville_theater(url):
     return events
 
 
-def scrape_capitol_theatre(url):
-    """Custom WordPress site. Events in <div class='eventItem entry'>."""
-    r = requests.get(
-        url,
-        headers={**HEADERS, "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"},
-        timeout=15,
-    )
+def scrape_westchester_bluegrass(url):
+    """Wix site — schedule page lists event-detail links; each detail page has JSON-LD."""
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
     r.raise_for_status()
     soup = BeautifulSoup(r.text, "html.parser")
+    seen = set()
+    detail_urls = []
+    for a in soup.find_all("a", href=re.compile(r"/event-details/")):
+        href = a["href"]
+        if href not in seen:
+            seen.add(href)
+            detail_urls.append(href)
+
     events = []
-    for item in soup.select("div.eventItem.entry"):
-        title_el = item.select_one("h3.title a")
-        artist = title_el.get_text(strip=True) if title_el else None
+    for detail_url in detail_urls:
+        dr = cffi_requests.get(detail_url, impersonate="chrome", timeout=15)
+        dr.raise_for_status()
+        dsoup = BeautifulSoup(dr.text, "html.parser")
+        ld = None
+        for tag in dsoup.find_all("script", type="application/ld+json"):
+            try:
+                d = json.loads(tag.string)
+                if d.get("@type") == "Event":
+                    ld = d
+                    break
+            except Exception:
+                continue
+        if not ld:
+            continue
+        artist = ld.get("name", "").strip()
+        if not artist:
+            continue
+        date_str = (ld.get("startDate") or "")[:10]
+        events.append(_event(artist, date_str, None, detail_url))
+    return events
 
-        date_el = item.select_one("div.info div.date")
-        date = " ".join((date_el.get("aria-label") or "").split()) if date_el else None
 
-        tagline_el = item.select_one("h4.tagline")
-        support = tagline_el.get_text(strip=True) if tagline_el else None
+def scrape_capitol_theatre(url):
+    """Capitol Theatre — Ticketmaster venue page. Event data in __NEXT_DATA__ Redux state.
+    Fetches pages until all events are collected (20 per page).
+    """
+    venue_id = "237773"
+    base_url = "https://www.ticketmaster.com/the-capitol-theatre-tickets-port-chester/venue/237773"
+    all_events = []
+    page = 0
+    while True:
+        fetch_url = base_url if page == 0 else f"{base_url}?page={page}"
+        r = cffi_requests.get(fetch_url, impersonate="chrome", timeout=15)
+        r.raise_for_status()
+        next_m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.DOTALL)
+        if not next_m:
+            break
+        data = json.loads(next_m.group(1))
+        queries = data["props"]["pageProps"]["initialReduxState"]["api"]["queries"]
+        key = next((k for k in queries if f'"page":{page}' in k and f'"venueId":"{venue_id}"' in k and '"addOnType":"EVENT"' in k and '"endDate"' not in k), None)
+        if not key:
+            break
+        venue_data = queries[key].get("data", {})
+        events_page = venue_data.get("events", [])
+        total = venue_data.get("total", 0)
+        all_events.extend(events_page)
+        if len(all_events) >= total or not events_page:
+            break
+        page += 1
 
-        ticket_el = item.select_one("a.tickets.onsalenow:not(.alt)")
-        if not ticket_el:
-            ticket_el = item.select_one("a.tickets.onsalenow")
-        ticket_link = ticket_el["href"] if ticket_el else None
-
-        if artist:
-            events.append(_event(artist, date, support, ticket_link))
+    events = []
+    for e in all_events:
+        artist = e.get("title", "").strip()
+        if not artist:
+            continue
+        date_str = (e.get("dates", {}).get("startDate") or "")[:10]
+        ticket_link = e.get("url") or None
+        events.append(_event(artist, date_str, None, ticket_link))
     return events
 
 
@@ -198,26 +375,47 @@ def scrape_colony(url):
 
 
 def scrape_peekskill(url):
-    """Paramount Hudson Valley — WordPress Events Manager AJAX listing."""
-    r = requests.post(
-        "https://paramounthudsonvalley.com/wp-admin/admin-ajax.php",
-        data={"action": "search_events", "view": "list-grouped", "view_id": "1"},
-        headers={**HEADERS, "X-Requested-With": "XMLHttpRequest"},
-        timeout=15,
-    )
-    r.raise_for_status()
-    soup = BeautifulSoup(r.text, "html.parser")
-    events = []
-    for event in soup.select("div.em-event"):
-        title_el = event.select_one("h3.em-item-title a")
-        artist = title_el.get_text(strip=True) if title_el else None
+    """Paramount Hudson Valley — WordPress Events Manager AJAX listing, paginated via pno."""
+    ajax_url = "https://paramounthudsonvalley.com/wp-admin/admin-ajax.php"
+    post_data = {"action": "search_events", "view": "list-grouped", "view_id": "1"}
+    hdrs = {**HEADERS, "X-Requested-With": "XMLHttpRequest"}
 
-        date_el = event.select_one("div.em-event-date")
-        date = date_el.get_text(strip=True) if date_el else None
+    all_events = []
+    page = 1
+    max_page = 1
+    seen = set()
 
-        if artist:
-            events.append(_event(artist, date, None, None))
-    return events
+    while page <= max_page:
+        r = requests.post(ajax_url, data={**post_data, "pno": page}, headers=hdrs, timeout=15)
+        r.raise_for_status()
+        soup = BeautifulSoup(r.text, "html.parser")
+
+        if page == 1:
+            page_els = soup.select("a.page-numbers")
+            nums = []
+            for a in page_els:
+                try:
+                    nums.append(int(a.get_text(strip=True)))
+                except ValueError:
+                    pass
+            if nums:
+                max_page = max(nums)
+
+        for event in soup.select("div.em-event"):
+            title_el = event.select_one("h3.em-item-title a")
+            artist = title_el.get_text(strip=True) if title_el else None
+            date_el = event.select_one("div.em-event-date")
+            date = date_el.get_text(strip=True) if date_el else None
+            read_more = event.select_one("a.em-item-read-more")
+            ticket_link = read_more["href"] if read_more else None
+            key = (artist, date)
+            if artist and key not in seen:
+                seen.add(key)
+                all_events.append(_event(artist, date, None, ticket_link))
+
+        page += 1
+
+    return all_events
 
 
 def scrape_basilica(url):
@@ -455,6 +653,178 @@ def scrape_tveyenyc(url):
     return events
 
 
+def scrape_bethel_woods(url):
+    """Bethel Woods Center for the Arts — Carbonhouse/Vue.js platform.
+    Event data is loaded client-side from /events/calendar/YEAR/MONTH?v=2 as a
+    JSON object keyed by date with HTML snippets as values. Only entries that
+    have a third-party ticket link (Ticketmaster, etc.) and are not pre-show
+    dinners or exhibit dining experiences are returned.
+    """
+    from datetime import date as _date, timedelta
+    hdrs = {
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "X-Requested-With": "XMLHttpRequest",
+        "Referer": url,
+    }
+    today = _date.today()
+    # Fetch current month + 7 months ahead
+    months = [(today.year + (today.month - 1 + i) // 12,
+               (today.month - 1 + i) % 12 + 1) for i in range(8)]
+
+    seen_artists = set()
+    events = []
+    for year, month in months:
+        api_url = f"https://www.bethelwoodscenter.org/events/calendar/{year}/{month}?v=2"
+        r = cffi_requests.get(api_url, headers=hdrs, impersonate="chrome", timeout=15)
+        r.raise_for_status()
+        try:
+            data = json.loads(r.text)
+        except Exception:
+            continue
+
+        for date_key in sorted(data):
+            html_str = data[date_key]
+            soup = BeautifulSoup(html_str, "html.parser")
+            for item in soup.select(".entry"):
+                h3 = item.select_one("h3 a")
+                if not h3:
+                    continue
+                artist = h3.get_text(strip=True)
+                if artist in seen_artists:
+                    continue
+
+                # Only keep events with a third-party ticket link
+                ticket_link = ""
+                for a in item.select("a.tickets"):
+                    href = a.get("href", "")
+                    if "bethelwoodscenter.org" not in href:
+                        ticket_link = href
+                        break
+                if not ticket_link:
+                    continue
+
+                # Skip pre-show dinners and exhibit dining events
+                if re.search(r'\b(pre-?show\s+dinner|dinner\s+in\s+the)\b', artist, re.IGNORECASE):
+                    continue
+
+                seen_artists.add(artist)
+                detail_url = h3.get("href", "")
+                dt = item.select_one(".dt")
+                date_str = dt.get_text(strip=True) if dt else date_key
+                h4 = item.select_one("h4")
+                support = h4.get_text(strip=True) if h4 else None
+
+                events.append(_event(artist, date_str, support, ticket_link))
+    return events
+
+
+def scrape_caramoor(url):
+    """Caramoor (Katonah, NY) — custom Next.js site. Events in article.flex cards.
+    The page renders a hidden duplicate set of cards for the Load More button;
+    deduplicate by (title, date) to avoid double-counting.
+    """
+    soup = _fetch(url)
+    seen = set()
+    events = []
+    for card in soup.find_all("article", class_="flex"):
+        title_el = card.select_one("h3") or card.select_one("h2")
+        if not title_el:
+            continue
+        artist = title_el.get_text(strip=True)
+
+        date_el = card.select_one(".text-event-date")
+        date = date_el.get_text(strip=True) if date_el else None
+
+        key = (artist, date)
+        if key in seen:
+            continue
+        seen.add(key)
+
+        ticket_a = card.find("a", href=re.compile(r"^/book/"))
+        ticket_link = ("https://caramoor.org" + ticket_a["href"]) if ticket_a else None
+
+        events.append(_event(artist, date, None, ticket_link))
+    return events
+
+
+def scrape_green_growler(url):
+    """Green Growler (Croton-on-Hudson) — public Google Calendar iCal feed.
+    Calendar ID: evancohenediting@gmail.com (embedded on their website).
+    Returns future non-recurring shows only.
+    """
+    from datetime import date as _date
+    ical_url = "https://calendar.google.com/calendar/ical/evancohenediting%40gmail.com/public/basic.ics"
+    r = requests.get(ical_url, headers=HEADERS, timeout=15)
+    r.raise_for_status()
+
+    today = _date.today().strftime("%Y%m%d")
+    events = []
+    for block in re.split(r"BEGIN:VEVENT", r.text)[1:]:
+        block = block.split("END:VEVENT")[0]
+
+        # Skip recurring events entirely
+        if re.search(r"^RRULE:", block, re.MULTILINE):
+            continue
+
+        def _field(name):
+            m = re.search(rf"^{name}[;:][^\r\n]*(?:\r?\n[ \t][^\r\n]*)*", block, re.MULTILINE)
+            if not m:
+                return ""
+            raw = m.group(0)
+            raw = re.sub(rf"^{name}[^:]*:", "", raw)
+            raw = re.sub(r"\r?\n[ \t]", "", raw)  # unfold continuation lines
+            return raw.strip().replace("\\,", ",").replace("\\n", " ").replace("\\;", ";")
+
+        summary = _field("SUMMARY")
+        if not summary:
+            continue
+
+        dtstart_raw = _field("DTSTART")
+        dtstart_val = dtstart_raw.split(":")[-1] if ":" in dtstart_raw else dtstart_raw
+        date_only = dtstart_val[:8]
+        if date_only < today:
+            continue
+
+        # Format date as YYYY-MM-DD for _normalize_date
+        date_str = f"{date_only[:4]}-{date_only[4:6]}-{date_only[6:8]}"
+        ticket_link = _field("URL") or None
+
+        events.append(_event(summary, date_str, None, ticket_link))
+    return events
+
+
+def scrape_crossroads(url):
+    """Crossroads (Garwood, NJ) — events from their Eventbrite organizer page.
+    Event data is embedded in the page's __NEXT_DATA__ JSON block.
+    """
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.DOTALL)
+    if not m:
+        return []
+    data = json.loads(m.group(1))
+    raw_events = data["props"]["pageProps"].get("upcomingEvents", [])
+    events = []
+    for e in raw_events:
+        if e.get("is_cancelled"):
+            continue
+        full_name = e.get("name", "").strip()
+        if not full_name:
+            continue
+        # Split "Main Act w/ Support Act" into headliner + support
+        if " w/ " in full_name:
+            artist, support = full_name.split(" w/ ", 1)
+            artist = artist.strip()
+            support = support.strip()
+        else:
+            artist = full_name
+            support = None
+        date_str = e.get("start_date", "")
+        ticket_link = e.get("url", "") or None
+        events.append(_event(artist, date_str, support, ticket_link))
+    return events
+
+
 def scrape_knockdown_center(url):
     """Knockdown Center — Directus GraphQL API (public, no auth required)."""
     query = """
@@ -517,36 +887,42 @@ VENUES = [
         "url": "https://www.assemblykingston.com",
         "scraper": scrape_assembly_kingston,
         "cache_ttl_hours": 24,
+        "city": "Kingston", "county": "Ulster", "scraper_type": "Squarespace",
     },
     {
         "name": "Bearsville Theater",
         "url": "https://bearsvilletheater.com/",
         "scraper": scrape_bearsville_theater,
         "cache_ttl_hours": 24,
+        "city": "Woodstock", "county": "Ulster", "scraper_type": "WordPress",
     },
     {
         "name": "Levon Helm Studios",
         "url": "https://levonhelm.com/shows",
         "scraper": scrape_levon_helm,
         "cache_ttl_hours": 24,
+        "city": "Woodstock", "county": "Ulster", "scraper_type": "Squarespace",
     },
     {
         "name": "Colony Woodstock",
         "url": "https://www.colonywoodstock.com/shows",
         "scraper": scrape_colony,
         "cache_ttl_hours": 24,
+        "city": "Woodstock", "county": "Ulster", "scraper_type": "Eventbrite API",
     },
     {
         "name": "Tarrytown Music Hall",
         "url": "https://tickets.tarrytownmusichall.org/default.asp",
         "scraper": scrape_tarrytown,
         "cache_ttl_hours": 24,
+        "city": "Tarrytown", "county": "Westchester", "scraper_type": "Custom Ticketing API",
     },
     {
         "name": "Paramount Hudson Valley",
         "url": "https://paramounthudsonvalley.com/events/",
         "scraper": scrape_peekskill,
         "cache_ttl_hours": 24,
+        "city": "Peekskill", "county": "Westchester", "scraper_type": "WordPress",
     },
     {
         "name": "Daryl's House",
@@ -554,6 +930,84 @@ VENUES = [
         "scraper": scrape_daryls,
         "cache_ttl_hours": 24,
         "retries": 3,
+        "city": "Pawling", "county": "Dutchess", "scraper_type": "Custom HTML",
+    },
+    {
+        "name": "Bethel Woods",
+        "url": "https://www.bethelwoodscenter.org/events",
+        "scraper": scrape_bethel_woods,
+        "cache_ttl_hours": 24,
+        "city": "Bethel", "county": "Sullivan", "scraper_type": "Custom JSON API",
+    },
+    {
+        "name": "Caramoor",
+        "url": "https://caramoor.org/events/concerts",
+        "scraper": scrape_caramoor,
+        "cache_ttl_hours": 24,
+        "city": "Katonah", "county": "Westchester", "scraper_type": "Custom HTML",
+    },
+    {
+        "name": "The Grand",
+        "url": "https://thegrandcroton.com/calendar",
+        "scraper": scrape_the_grand,
+        "cache_ttl_hours": 24,
+        "city": "Croton-on-Hudson", "county": "Westchester", "scraper_type": "Squarespace",
+    },
+    {
+        "name": "The Falcon",
+        "url": "https://www.liveatthefalcon.com/",
+        "scraper": scrape_the_falcon,
+        "cache_ttl_hours": 24,
+        "city": "Marlboro", "county": "Ulster", "scraper_type": "Webflow CMS",
+    },
+    {
+        "name": "Industrial Arts Brewing",
+        "url": "https://www.industrialartsbrewing.com/pages/visit-us#mahina-app",
+        "scraper": scrape_industrial_arts,
+        "cache_ttl_hours": 24,
+        "city": "Beacon", "county": "Dutchess", "scraper_type": "Mahina / Shopify",
+    },
+    {
+        "name": "Lucky Dog",
+        "url": "https://www.luckydogbeacon.com/events",
+        "scraper": scrape_lucky_dog,
+        "cache_ttl_hours": 24,
+        "city": "Beacon", "county": "Dutchess", "scraper_type": "Squarespace",
+    },
+    {
+        "name": "Tubby's",
+        "url": "https://www.tubbyskingston.com/calendar",
+        "scraper": scrape_tubbys,
+        "cache_ttl_hours": 24,
+        "city": "Kingston", "county": "Ulster", "scraper_type": "Squarespace",
+    },
+    {
+        "name": "Green Growler",
+        "url": "https://www.thegreengrowler.com/calendar",
+        "scraper": scrape_green_growler,
+        "cache_ttl_hours": 24,
+        "city": "Kingston", "county": "Ulster", "scraper_type": "Google Calendar",
+    },
+    {
+        "name": "Crossroads",
+        "url": "https://www.eventbrite.com/o/crossroads-18337279677",
+        "scraper": scrape_crossroads,
+        "cache_ttl_hours": 24,
+        "city": "Garwood", "county": "Union (NJ)", "scraper_type": "Eventbrite",
+    },
+    {
+        "name": "Capitol Theatre",
+        "url": "https://www.ticketmaster.com/the-capitol-theatre-tickets-port-chester/venue/237773",
+        "scraper": scrape_capitol_theatre,
+        "cache_ttl_hours": 24,
+        "city": "Port Chester", "county": "Westchester", "scraper_type": "Ticketmaster",
+    },
+    {
+        "name": "Westchester Bluegrass Club",
+        "url": "https://www.westchesterbluegrassclub.com/schedule",
+        "scraper": scrape_westchester_bluegrass,
+        "cache_ttl_hours": 24,
+        "city": "Purdys", "county": "Westchester", "scraper_type": "Wix",
     },
     # --- NYC venues (update frequently, 6h TTL) ---
     {
@@ -561,59 +1015,69 @@ VENUES = [
         "url": "https://mercuryeastpresents.com/boweryballroom/",
         "scraper": scrape_boweryballroom,
         "cache_ttl_hours": 6,
+        "city": "New York", "county": "New York", "scraper_type": "Bowery Presents API",
     },
     {
         "name": "Mercury Lounge",
         "url": "https://mercuryeastpresents.com/mercurylounge/",
         "scraper": scrape_mercurylounge,
         "cache_ttl_hours": 6,
+        "city": "New York", "county": "New York", "scraper_type": "Bowery Presents API",
     },
     {
         "name": "Le Poisson Rouge",
         "url": "https://lpr.com/",
         "scraper": scrape_lpr,
         "cache_ttl_hours": 6,
+        "city": "New York", "county": "New York", "scraper_type": "WordPress",
     },
     {
         "name": "Sony Hall",
         "url": "https://sonyhall.com/shows/",
         "scraper": scrape_sonyhall,
         "cache_ttl_hours": 6,
+        "city": "New York", "county": "New York", "scraper_type": "Custom HTML",
     },
     {
         "name": "Knockdown Center",
         "url": "https://www.knockdown.center/",
         "scraper": scrape_knockdown_center,
         "cache_ttl_hours": 6,
+        "city": "Queens", "county": "Queens", "scraper_type": "GraphQL API",
     },
 ]
 
 # Venues blocked by bot protection — not scraped, documented for the Venue Status sheet
 BLOCKED_VENUES = [
     {
-        "name": "Capitol Theatre",
-        "url": "https://www.thecapitoltheatre.com/",
-        "reason": "Vercel security checkpoint blocks automated requests",
-    },
-    {
         "name": "Brooklyn Steel",
         "url": "https://brooklynsteel.com/",
         "reason": "JS-rendered site, TLS fingerprint rejected",
+        "city": "Brooklyn", "county": "Kings", "scraper_type": "Bowery Presents API",
     },
     {
         "name": "TV Eye",
         "url": "https://tveyenyc.com/calendar/",
         "reason": "Cloudflare bot protection",
+        "city": "Ridgewood", "county": "Queens", "scraper_type": "SeeTickets / WordPress",
     },
     {
         "name": "Music Hall of Williamsburg",
         "url": "https://www.musichallofwilliamsburg.com/",
         "reason": "Closed permanently",
+        "city": "Brooklyn", "county": "Kings", "scraper_type": "Bowery Presents API",
+    },
+    {
+        "name": "Quinn's",
+        "url": "https://www.quinnsinbeacon.com/live-music",
+        "reason": "No events currently listed; calendar is a Wix Events TPA iframe (fully JS-rendered, no accessible API) — revisit when events are posted",
+        "city": "Beacon", "county": "Dutchess", "scraper_type": "Wix Events (TPA iframe)",
     },
     {
         "name": "Basilica Hudson",
         "url": "https://basilicahudson.org/events/",
         "reason": "Site returning events without dates — revisit when back up",
+        "city": "Hudson", "county": "Columbia", "scraper_type": "Custom HTML",
     },
 ]
 
@@ -713,19 +1177,22 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     spreadsheet = client.open_by_key(SHEET_ID)
     sheet = spreadsheet.sheet1
 
-    # Preserve Status values before clearing; normalize old date strings for key matching
+    # Rename sheet1 to "Events" if needed
+    if sheet.title != "Events":
+        sheet.update_title("Events")
+
+    # Preserve Highlight values before clearing; normalize old date strings for key matching
     status_map = {}
     existing = sheet.get_all_values()
     if len(existing) > 1:
         header = existing[0]
-        try:
-            status_col = header.index("Status")
+        col_name = next((h for h in ("Highlight", "Status") if h in header), None)
+        if col_name:
+            status_col = header.index(col_name)
             for row in existing[1:]:
                 if len(row) > status_col and row[status_col] in ("Going", "Interested"):
                     norm_date = _normalize_date(row[2])
                     status_map[(row[0], row[1], norm_date)] = row[status_col]
-        except ValueError:
-            pass
 
     main_rows = []
     recurring_rows = []
@@ -792,15 +1259,22 @@ def write_to_sheet(all_venue_events, scraped_at_map):
         }
     }]})
 
-    # --- My Shows ---
-    try:
-        my_shows = spreadsheet.worksheet("My Shows")
-    except gspread.WorksheetNotFound:
-        my_shows = spreadsheet.add_worksheet(title="My Shows", rows=500, cols=7)
-    my_shows.clear()
-    my_shows.update([SHEET_HEADER], "A1")
-    my_shows.update(
-        [['=IFERROR(FILTER(Sheet1!A2:G,(Sheet1!F2:F="Going")+(Sheet1!F2:F="Interested")),"")']],
+    # --- Highlighted ---
+    highlighted = None
+    for tab_name in ("Highlighted", "My Shows"):
+        try:
+            highlighted = spreadsheet.worksheet(tab_name)
+            break
+        except gspread.WorksheetNotFound:
+            pass
+    if highlighted is None:
+        highlighted = spreadsheet.add_worksheet(title="Highlighted", rows=500, cols=7)
+    if highlighted.title != "Highlighted":
+        highlighted.update_title("Highlighted")
+    highlighted.clear()
+    highlighted.update([SHEET_HEADER], "A1")
+    highlighted.update(
+        [['=IFERROR(SORT(FILTER(Events!A2:G,(Events!F2:F="Going")+(Events!F2:F="Interested")),6,TRUE),"")']],
         "A2",
         value_input_option="USER_ENTERED",
     )
@@ -813,23 +1287,50 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     rec_sheet.clear()
     rec_sheet.update([SHEET_HEADER] + recurring_rows, "A1")
 
-    # --- Venue Status ---
-    try:
-        status_sheet = spreadsheet.worksheet("Venue Status")
-    except gspread.WorksheetNotFound:
-        status_sheet = spreadsheet.add_worksheet(title="Venue Status", rows=50, cols=4)
+    # --- Venues tab (formerly "Venue Status") ---
+    status_sheet = None
+    for tab_name in ("Venues", "Venue Status"):
+        try:
+            status_sheet = spreadsheet.worksheet(tab_name)
+            break
+        except gspread.WorksheetNotFound:
+            pass
+    if status_sheet is None:
+        status_sheet = spreadsheet.add_worksheet(title="Venues", rows=50, cols=8)
+    if status_sheet.title != "Venues":
+        status_sheet.update_title("Venues")
     active_counts = {name: len(evts) for name, evts in all_venue_events}
     status_rows = []
     for v in VENUES:
         n = v["name"]
         missing = no_date_counts.get(n, 0)
         note = f"{missing} event(s) returned with no date — check site" if missing else ""
-        status_rows.append([n, "Active", str(active_counts.get(n, 0)), note])
+        status_rows.append([
+            n,
+            v.get("city", ""),
+            v.get("county", ""),
+            "Active",
+            str(active_counts.get(n, 0)),
+            v.get("scraper_type", ""),
+            v.get("url", ""),
+            note,
+        ])
     for b in BLOCKED_VENUES:
-        status_rows.append([b["name"], "Blocked", "—", b["reason"]])
+        status_rows.append([
+            b["name"],
+            b.get("city", ""),
+            b.get("county", ""),
+            "Blocked",
+            "—",
+            b.get("scraper_type", ""),
+            b.get("url", ""),
+            b["reason"],
+        ])
+    status_rows.sort(key=lambda r: r[0].lower())
     status_sheet.clear()
     status_sheet.update(
-        [["Venue", "Status", "Events (last run)", "Notes"]] + status_rows, "A1"
+        [["Venue", "City", "County", "Status", "Events (last run)", "Scraper Type", "URL", "Notes"]] + status_rows,
+        "A1",
     )
 
     # Write events.json for the static site generator
@@ -839,18 +1340,67 @@ def write_to_sheet(all_venue_events, scraped_at_map):
             "generated": datetime.now().isoformat(),
             "events": [
                 {"venue": r[0], "artist": r[1], "date": r[2],
-                 "support": r[3], "ticket_link": r[4], "status": r[5]}
+                 "support": r[3], "ticket_link": r[4], "highlight": r[5]}
                 for r in main_rows
             ],
             "recurring": [
                 {"venue": r[0], "artist": r[1], "date": r[2],
-                 "support": r[3], "ticket_link": r[4], "status": r[5]}
+                 "support": r[3], "ticket_link": r[4], "highlight": r[5]}
                 for r in recurring_rows
             ],
             "blocked_venues": BLOCKED_VENUES,
         }, f, indent=2)
 
     print(f"\nWrote {len(main_rows)} events + {len(recurring_rows)} recurring to Google Sheet.")
+
+    _run_qa(spreadsheet)
+
+
+def _run_qa(spreadsheet):
+    """Read the Events sheet and write a QA report tab flagging missing/malformed data."""
+    DATE_RE = re.compile(r'^\w+, \w+ \d+, \d{4}$')  # e.g. "Sunday, December 28, 2026"
+
+    events_sheet = spreadsheet.worksheet("Events")
+    rows = events_sheet.get_all_values()
+
+    issues = []
+    if len(rows) > 1:
+        for row in rows[1:]:
+            event_issues = []
+            venue       = row[0] if len(row) > 0 else ""
+            artist      = row[1] if len(row) > 1 else ""
+            date_val    = row[2] if len(row) > 2 else ""
+            ticket_link = row[4] if len(row) > 4 else ""
+
+            if not date_val:
+                event_issues.append("Missing date")
+            elif not DATE_RE.match(date_val):
+                event_issues.append(f"Badly formatted date: {date_val!r}")
+
+            if not ticket_link:
+                event_issues.append("No ticket link")
+
+            if event_issues:
+                issues.append([venue, artist, date_val, ticket_link, "; ".join(event_issues)])
+
+    n_date = sum(1 for i in issues if "date" in i[4].lower())
+    n_link = sum(1 for i in issues if "link" in i[4].lower())
+    generated = datetime.now().strftime("%B %-d, %Y %-I:%M %p")
+
+    try:
+        qa_sheet = spreadsheet.worksheet("QA")
+    except gspread.WorksheetNotFound:
+        qa_sheet = spreadsheet.add_worksheet(title="QA", rows=500, cols=5)
+
+    qa_sheet.clear()
+    qa_sheet.update(
+        [[f"QA report — {generated} — {len(issues)} issue(s): {n_date} date problem(s), {n_link} missing link(s)"],
+         ["Venue", "Artist", "Date", "Ticket Link", "Issue"]]
+        + issues,
+        "A1",
+    )
+
+    print(f"QA: {len(issues)} issue(s) — {n_date} date problem(s), {n_link} missing link(s)")
 
 
 # ---------------------------------------------------------------------------
@@ -885,6 +1435,8 @@ def _parse_date(date_str):
     # Strip leading weekday ("Friday, " / "Fri " / "Saturday ")
     s = re.sub(r'^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*[,\s]+', '', s, flags=re.IGNORECASE)
     s = s.strip().rstrip(',')
+    # Strip trailing time ("3:00PM", "7:30PM", "@8pm", ...)
+    s = re.sub(r',?\s+@?\s*\d{1,2}:\d{2}\s*[AP]M\b.*$', '', s, flags=re.IGNORECASE).strip()
 
     # Formats that include a year
     for fmt in ("%B %d, %Y", "%B %d %Y", "%b %d, %Y", "%b %d %Y"):
