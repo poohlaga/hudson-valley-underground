@@ -4,6 +4,8 @@ service_account.json
 
 # Generated files
 scrape_cache.json
+events.json
+site/
 __pycache__/
 *.pyc
 *.pyo

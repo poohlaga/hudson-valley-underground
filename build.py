@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Build static HTML site from events.json.
+
+Generates:
+  site/index.html     — all shows grouped by date
+  site/by-venue.html  — all shows grouped by venue
+"""
+
+import html
+import json
+import os
+from collections import defaultdict
+from datetime import datetime
+
+ROOT = os.path.dirname(__file__)
+EVENTS_FILE = os.path.join(ROOT, "events.json")
+SITE_DIR = os.path.join(ROOT, "site")
+
+CSS = """
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+    font-family: "Courier New", Courier, monospace;
+    font-size: 13px;
+    line-height: 1.65;
+    max-width: 920px;
+    margin: 48px auto;
+    padding: 0 24px;
+    color: #111;
+    background: #fff;
+}
+h1 { font-size: 15px; font-weight: bold; letter-spacing: .1em; }
+.sub { color: #777; margin: 2px 0 18px; }
+nav { margin-bottom: 30px; }
+nav a { color: #00c; text-decoration: none; margin-right: 18px; }
+nav a:hover { text-decoration: underline; }
+nav .active { font-weight: bold; color: #111; text-decoration: none; }
+.section { margin-bottom: 20px; }
+.section-head {
+    font-weight: bold;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    border-bottom: 1px solid #ddd;
+    padding-bottom: 2px;
+    margin-bottom: 5px;
+}
+.row { padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.col1 { display: inline-block; width: 210px; color: #555; overflow: hidden; }
+.artist { }
+.pick .artist::before { content: "* "; color: #c00; font-weight: bold; }
+.support { color: #999; font-size: 11px; }
+a { color: #00c; }
+a:visited { color: #551a8b; }
+.blocked { margin-top: 40px; border-top: 1px solid #eee; padding-top: 14px; }
+.blocked .section-head { color: #bbb; }
+.blocked .row { color: #aaa; }
+.blocked a { color: #aaa; }
+footer { margin-top: 48px; border-top: 1px solid #eee; padding-top: 8px; color: #aaa; font-size: 11px; }
+"""
+
+
+def x(s):
+    return html.escape(s or "")
+
+
+def shell(active, body, generated):
+    try:
+        gen_str = datetime.fromisoformat(generated).strftime(f"%B %-d, %Y")
+    except Exception:
+        gen_str = generated[:10]
+
+    d_cls = "active" if active == "date" else ""
+    v_cls = "active" if active == "venue" else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hudson Valley Underground</title>
+<style>{CSS}</style>
+</head>
+<body>
+<h1>HUDSON VALLEY UNDERGROUND</h1>
+<p class="sub">concert listings</p>
+<nav>
+  <a href="index.html" class="{d_cls}">by date</a>
+  <a href="by-venue.html" class="{v_cls}">by venue</a>
+</nav>
+{body}
+<footer>updated {gen_str} &nbsp;&mdash;&nbsp; * = going or interested</footer>
+</body>
+</html>"""
+
+
+def row_by_date(e):
+    pick = e.get("status") in ("Going", "Interested")
+    cls = "row pick" if pick else "row"
+    col1 = f'<span class="col1">{x(e["venue"])}</span>'
+    artist = f'<span class="artist">{x(e["artist"])}</span>'
+    parts = [col1, artist]
+    if e.get("support"):
+        parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
+    if e.get("ticket_link"):
+        parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
+    return f'<div class="{cls}">{" &nbsp; ".join(parts)}</div>'
+
+
+def row_by_venue(e):
+    pick = e.get("status") in ("Going", "Interested")
+    cls = "row pick" if pick else "row"
+    col1 = f'<span class="col1">{x(e["date"])}</span>'
+    artist = f'<span class="artist">{x(e["artist"])}</span>'
+    parts = [col1, artist]
+    if e.get("support"):
+        parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
+    if e.get("ticket_link"):
+        parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
+    return f'<div class="{cls}">{" &nbsp; ".join(parts)}</div>'
+
+
+def blocked_html(blocked):
+    if not blocked:
+        return ""
+    items = "\n".join(
+        f'  <div class="row">'
+        f'<a href="{x(b["url"])}">{x(b["name"])}</a>'
+        f' &mdash; {x(b["reason"])}</div>'
+        for b in blocked
+    )
+    return f'\n<div class="blocked">\n  <div class="section-head">venues not listed</div>\n{items}\n</div>'
+
+
+def build_by_date(data):
+    by_date = defaultdict(list)
+    for e in data["events"]:
+        by_date[e["date"]].append(e)
+
+    sections = []
+    for date_str, evts in by_date.items():
+        rows = "\n".join(f"  {row_by_date(e)}" for e in evts)
+        sections.append(
+            f'<div class="section">\n'
+            f'  <div class="section-head">{x(date_str)}</div>\n'
+            f'{rows}\n</div>'
+        )
+
+    body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
+    return shell("date", body, data.get("generated", ""))
+
+
+def build_by_venue(data):
+    by_venue = defaultdict(list)
+    for e in data["events"]:
+        by_venue[e["venue"]].append(e)
+
+    sections = []
+    for venue, evts in by_venue.items():
+        rows = "\n".join(f"  {row_by_venue(e)}" for e in evts)
+        sections.append(
+            f'<div class="section">\n'
+            f'  <div class="section-head">{x(venue)}</div>\n'
+            f'{rows}\n</div>'
+        )
+
+    body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
+    return shell("venue", body, data.get("generated", ""))
+
+
+if __name__ == "__main__":
+    with open(EVENTS_FILE) as f:
+        data = json.load(f)
+
+    os.makedirs(SITE_DIR, exist_ok=True)
+
+    with open(os.path.join(SITE_DIR, "index.html"), "w") as f:
+        f.write(build_by_date(data))
+
+    with open(os.path.join(SITE_DIR, "by-venue.html"), "w") as f:
+        f.write(build_by_venue(data))
+
+    n_events = len(data["events"])
+    n_venues = len({e["venue"] for e in data["events"]})
+    print(f"Built site/  ({n_events} events across {n_venues} venues)")
+    print(f'Open: file://{SITE_DIR}/index.html')

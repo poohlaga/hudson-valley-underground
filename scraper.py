@@ -826,6 +826,24 @@ def write_to_sheet(all_venue_events, scraped_at_map):
         [["Venue", "Status", "Events (last run)", "Notes"]] + status_rows, "A1"
     )
 
+    # Write events.json for the static site generator
+    events_path = os.path.join(os.path.dirname(__file__), "events.json")
+    with open(events_path, "w") as f:
+        json.dump({
+            "generated": datetime.now().isoformat(),
+            "events": [
+                {"venue": r[0], "artist": r[1], "date": r[2],
+                 "support": r[3], "ticket_link": r[4], "status": r[5]}
+                for r in main_rows
+            ],
+            "recurring": [
+                {"venue": r[0], "artist": r[1], "date": r[2],
+                 "support": r[3], "ticket_link": r[4], "status": r[5]}
+                for r in recurring_rows
+            ],
+            "blocked_venues": BLOCKED_VENUES,
+        }, f, indent=2)
+
     print(f"\nWrote {len(main_rows)} events + {len(recurring_rows)} recurring to Google Sheet.")
 
 
