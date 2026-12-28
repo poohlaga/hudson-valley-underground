@@ -549,13 +549,6 @@ VENUES = [
         "cache_ttl_hours": 24,
     },
     {
-        "name": "Basilica Hudson",
-        "url": "https://basilicahudson.org/events/",
-        "scraper": scrape_basilica,
-        "cache_ttl_hours": 24,
-        "retries": 3,
-    },
-    {
         "name": "Daryl's House",
         "url": "https://darylshouseclub.com/shows/",
         "scraper": scrape_daryls,
@@ -616,6 +609,11 @@ BLOCKED_VENUES = [
         "name": "Music Hall of Williamsburg",
         "url": "https://www.musichallofwilliamsburg.com/",
         "reason": "Closed permanently",
+    },
+    {
+        "name": "Basilica Hudson",
+        "url": "https://basilicahudson.org/events/",
+        "reason": "Site returning events without dates — revisit when back up",
     },
 ]
 
@@ -732,6 +730,7 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     main_rows = []
     recurring_rows = []
     seen = set()
+    no_date_counts = {}  # venue -> count of events skipped for missing date
 
     for venue_name, events in all_venue_events:
         scraped_at = scraped_at_map.get(venue_name, "")
@@ -740,6 +739,11 @@ def write_to_sheet(all_venue_events, scraped_at_map):
             norm_date = _normalize_date(e["date"] or "")
 
             if _is_cancelled(artist):
+                continue
+
+            # Track and skip events with no parseable date
+            if not _parse_date(norm_date):
+                no_date_counts[venue_name] = no_date_counts.get(venue_name, 0) + 1
                 continue
 
             key = (venue_name, artist, norm_date)
@@ -818,7 +822,9 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     status_rows = []
     for v in VENUES:
         n = v["name"]
-        status_rows.append([n, "Active", str(active_counts.get(n, 0)), ""])
+        missing = no_date_counts.get(n, 0)
+        note = f"{missing} event(s) returned with no date — check site" if missing else ""
+        status_rows.append([n, "Active", str(active_counts.get(n, 0)), note])
     for b in BLOCKED_VENUES:
         status_rows.append([b["name"], "Blocked", "—", b["reason"]])
     status_sheet.clear()
