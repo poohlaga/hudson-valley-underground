@@ -7,6 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
 import requests
+from curl_cffi import requests as cffi_requests
 from bs4 import BeautifulSoup
 import gspread
 from google.oauth2.service_account import Credentials
@@ -220,8 +221,10 @@ def scrape_peekskill(url):
 
 
 def scrape_basilica(url):
-    """Basilica Hudson — article-based listing."""
-    soup = _fetch(url)
+    """Basilica Hudson — requires Chrome TLS fingerprint via curl_cffi."""
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
     events = []
     for article in soup.find_all("article"):
         title_el = article.select_one("h3 a") or article.select_one("h2 a")
@@ -239,11 +242,12 @@ def scrape_basilica(url):
 
 
 def scrape_daryls(url):
-    """Daryl's House Club — events loaded via HTMX endpoint."""
-    r = requests.get(
+    """Daryl's House Club — HTMX endpoint; requires Chrome TLS fingerprint via curl_cffi."""
+    r = cffi_requests.get(
         "https://darylshouseclub.com/htmx/shows/",
         params={"shows_stage": ""},
-        headers={**HEADERS, "HX-Request": "true"},
+        headers={"HX-Request": "true"},
+        impersonate="chrome",
         timeout=15,
     )
     r.raise_for_status()
@@ -539,13 +543,6 @@ VENUES = [
         "cache_ttl_hours": 24,
     },
     {
-        "name": "Capitol Theatre",
-        "url": "https://www.thecapitoltheatre.com/events/venue/the-capitol-theatre/all",
-        "scraper": scrape_capitol_theatre,
-        "cache_ttl_hours": 24,
-        "retries": 3,  # intermittently returns 406
-    },
-    {
         "name": "Paramount Hudson Valley",
         "url": "https://paramounthudsonvalley.com/events/",
         "scraper": scrape_peekskill,
@@ -556,12 +553,14 @@ VENUES = [
         "url": "https://basilicahudson.org/events/",
         "scraper": scrape_basilica,
         "cache_ttl_hours": 24,
+        "retries": 3,
     },
     {
         "name": "Daryl's House",
         "url": "https://darylshouseclub.com/shows/",
         "scraper": scrape_daryls,
         "cache_ttl_hours": 24,
+        "retries": 3,
     },
     # --- NYC venues (update frequently, 6h TTL) ---
     {
@@ -577,18 +576,6 @@ VENUES = [
         "cache_ttl_hours": 6,
     },
     {
-        "name": "Brooklyn Steel",
-        "url": "https://www.bowerypresents.com/venues/brooklyn-steel",
-        "scraper": scrape_brooklyn_steel,
-        "cache_ttl_hours": 6,
-    },
-    {
-        "name": "Music Hall of Williamsburg",
-        "url": "https://www.musichallofwilliamsburg.com/",
-        "scraper": scrape_musichallofwilliamsburg,
-        "cache_ttl_hours": 6,
-    },
-    {
         "name": "Le Poisson Rouge",
         "url": "https://lpr.com/",
         "scraper": scrape_lpr,
@@ -601,16 +588,34 @@ VENUES = [
         "cache_ttl_hours": 6,
     },
     {
-        "name": "TV Eye",
-        "url": "https://tveyenyc.com/calendar/",
-        "scraper": scrape_tveyenyc,
-        "cache_ttl_hours": 6,
-    },
-    {
         "name": "Knockdown Center",
         "url": "https://www.knockdown.center/",
         "scraper": scrape_knockdown_center,
         "cache_ttl_hours": 6,
+    },
+]
+
+# Venues blocked by bot protection — not scraped, documented for the Venue Status sheet
+BLOCKED_VENUES = [
+    {
+        "name": "Capitol Theatre",
+        "url": "https://www.thecapitoltheatre.com/",
+        "reason": "Vercel security checkpoint blocks automated requests",
+    },
+    {
+        "name": "Brooklyn Steel",
+        "url": "https://brooklynsteel.com/",
+        "reason": "JS-rendered site, TLS fingerprint rejected",
+    },
+    {
+        "name": "TV Eye",
+        "url": "https://tveyenyc.com/calendar/",
+        "reason": "Cloudflare bot protection",
+    },
+    {
+        "name": "Music Hall of Williamsburg",
+        "url": "https://www.musichallofwilliamsburg.com/",
+        "reason": "Closed permanently",
     },
 ]
 
@@ -649,6 +654,27 @@ def _save_cache(cache):
         json.dump(cache, f, indent=2)
 
 
+_CANCELLED_RE = re.compile(
+    r'\b(CANCEL+ED|SOLD[\s\-]?OUT|PRIVATE[\s\-]?EVENT)\b', re.IGNORECASE
+)
+
+def _is_cancelled(artist):
+    """Return True if the event name signals cancellation, sold-out, or private."""
+    return bool(_CANCELLED_RE.search(artist))
+
+
+_RECURRING_RE = re.compile(
+    r'\b(open\s+mic|pro\s+jam|jam\s+session|trivia(\s+night)?|run\s+club|'
+    r'yoga|open\s+stage|blues\s+jam|jazz\s+jam|comedy\s+open\s+mic|'
+    r'bingo|karaoke|happy\s+hour)\b',
+    re.IGNORECASE,
+)
+
+def _is_recurring(artist):
+    """Return True if the event name looks like a recurring weekly/monthly event."""
+    return bool(_RECURRING_RE.search(artist))
+
+
 def print_events(venue_name, events):
     print(f"\n{'=' * 110}")
     print(f"  {venue_name}  —  {len(events)} event(s)")
@@ -676,7 +702,8 @@ def print_events(venue_name, events):
 # ---------------------------------------------------------------------------
 
 def write_to_sheet(all_venue_events, scraped_at_map):
-    """Clear the sheet and write all events. Preserves existing Status values."""
+    """Write all events to Google Sheet. Normalizes dates, deduplicates, filters
+    cancelled/sold-out events, separates recurring events, and updates Venue Status."""
     creds = Credentials.from_service_account_file(
         CREDENTIALS_FILE,
         scopes=[
@@ -688,7 +715,7 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     spreadsheet = client.open_by_key(SHEET_ID)
     sheet = spreadsheet.sheet1
 
-    # Preserve Status values ("Going" / "Interested") before clearing
+    # Preserve Status values before clearing; normalize old date strings for key matching
     status_map = {}
     existing = sheet.get_all_values()
     if len(existing) > 1:
@@ -697,33 +724,47 @@ def write_to_sheet(all_venue_events, scraped_at_map):
             status_col = header.index("Status")
             for row in existing[1:]:
                 if len(row) > status_col and row[status_col] in ("Going", "Interested"):
-                    status_map[(row[0], row[1], row[2])] = row[status_col]
+                    norm_date = _normalize_date(row[2])
+                    status_map[(row[0], row[1], norm_date)] = row[status_col]
         except ValueError:
             pass
 
-    data_rows = []
+    main_rows = []
+    recurring_rows = []
+    seen = set()
+
     for venue_name, events in all_venue_events:
         scraped_at = scraped_at_map.get(venue_name, "")
         for e in events:
-            key = (venue_name, e["artist"] or "", e["date"] or "")
-            data_rows.append([
-                venue_name,
-                e["artist"] or "",
-                e["date"] or "",
-                e["support"] or "",
-                e["ticket_link"] or "",
-                status_map.get(key, ""),
-                scraped_at,
-            ])
+            artist = e["artist"] or ""
+            norm_date = _normalize_date(e["date"] or "")
 
-    # Sort by date ascending; rows with unparseable dates go last
-    data_rows.sort(key=lambda r: (_parse_date(r[2]) or date.max))
+            if _is_cancelled(artist):
+                continue
 
-    rows = [SHEET_HEADER] + data_rows
+            key = (venue_name, artist, norm_date)
+            if key in seen:
+                continue
+            seen.add(key)
+
+            row = [
+                venue_name, artist, norm_date,
+                e["support"] or "", e["ticket_link"] or "",
+                status_map.get(key, ""), scraped_at,
+            ]
+            if _is_recurring(artist):
+                recurring_rows.append(row)
+            else:
+                main_rows.append(row)
+
+    main_rows.sort(key=lambda r: (_parse_date(r[2]) or date.max))
+    recurring_rows.sort(key=lambda r: (_parse_date(r[2]) or date.max))
+
+    # --- Main sheet ---
+    rows = [SHEET_HEADER] + main_rows
     sheet.clear()
     sheet.update(rows, "A1")
 
-    # Column F: dropdown with "Going" / "Interested"
     spreadsheet.batch_update({"requests": [{
         "setDataValidation": {
             "range": {
@@ -747,12 +788,11 @@ def write_to_sheet(all_venue_events, scraped_at_map):
         }
     }]})
 
-    # "My Shows" sheet: create if needed, then write header + FILTER formula
+    # --- My Shows ---
     try:
         my_shows = spreadsheet.worksheet("My Shows")
     except gspread.WorksheetNotFound:
         my_shows = spreadsheet.add_worksheet(title="My Shows", rows=500, cols=7)
-
     my_shows.clear()
     my_shows.update([SHEET_HEADER], "A1")
     my_shows.update(
@@ -761,7 +801,32 @@ def write_to_sheet(all_venue_events, scraped_at_map):
         value_input_option="USER_ENTERED",
     )
 
-    print(f"\nWrote {len(rows) - 1} rows to Google Sheet (+ header).")
+    # --- Recurring Events ---
+    try:
+        rec_sheet = spreadsheet.worksheet("Recurring Events")
+    except gspread.WorksheetNotFound:
+        rec_sheet = spreadsheet.add_worksheet(title="Recurring Events", rows=500, cols=7)
+    rec_sheet.clear()
+    rec_sheet.update([SHEET_HEADER] + recurring_rows, "A1")
+
+    # --- Venue Status ---
+    try:
+        status_sheet = spreadsheet.worksheet("Venue Status")
+    except gspread.WorksheetNotFound:
+        status_sheet = spreadsheet.add_worksheet(title="Venue Status", rows=50, cols=4)
+    active_counts = {name: len(evts) for name, evts in all_venue_events}
+    status_rows = []
+    for v in VENUES:
+        n = v["name"]
+        status_rows.append([n, "Active", str(active_counts.get(n, 0)), ""])
+    for b in BLOCKED_VENUES:
+        status_rows.append([b["name"], "Blocked", "—", b["reason"]])
+    status_sheet.clear()
+    status_sheet.update(
+        [["Venue", "Status", "Events (last run)", "Notes"]] + status_rows, "A1"
+    )
+
+    print(f"\nWrote {len(main_rows)} events + {len(recurring_rows)} recurring to Google Sheet.")
 
 
 # ---------------------------------------------------------------------------
@@ -818,6 +883,15 @@ def _parse_date(date_str):
             pass
 
     return None
+
+
+def _normalize_date(date_str):
+    """Reformat any supported date string to 'Saturday, December 7, 2026'.
+    Returns the original string unchanged if it cannot be parsed."""
+    d = _parse_date(date_str)
+    if d is None:
+        return date_str
+    return d.strftime(f"%A, %B {d.day}, %Y")
 
 
 def _filter_future(all_venue_events):
