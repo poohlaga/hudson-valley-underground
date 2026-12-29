@@ -30,10 +30,25 @@ body {
 }
 h1 { font-size: 15px; font-weight: bold; letter-spacing: .1em; }
 .sub { color: #777; margin: 2px 0 18px; }
-nav { margin-bottom: 30px; }
+nav { margin-bottom: 20px; }
 nav a { color: #00c; text-decoration: none; margin-right: 18px; }
 nav a:hover { text-decoration: underline; }
 nav .active { font-weight: bold; color: #111; text-decoration: none; }
+.filter-bar { margin-bottom: 24px; }
+.filter-bar span { color: #777; margin-right: 8px; font-size: 11px; }
+.filter-btn {
+    background: none;
+    border: 1px solid #ccc;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 11px;
+    padding: 1px 7px;
+    margin-right: 5px;
+    margin-bottom: 4px;
+    cursor: pointer;
+    color: #555;
+}
+.filter-btn:hover { border-color: #888; color: #111; }
+.filter-btn.active { background: #111; color: #fff; border-color: #111; }
 .section { margin-bottom: 20px; }
 .section-head {
     font-weight: bold;
@@ -44,6 +59,8 @@ nav .active { font-weight: bold; color: #111; text-decoration: none; }
     margin-bottom: 5px;
 }
 .row { padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row.hidden { display: none; }
+.section.hidden { display: none; }
 .col1 { display: inline-block; width: 210px; color: #555; overflow: hidden; }
 .artist { }
 .pick .artist::before { content: "* "; color: #c00; font-weight: bold; }
@@ -58,12 +75,36 @@ a:visited { color: #551a8b; }
 footer { margin-top: 48px; border-top: 1px solid #eee; padding-top: 8px; color: #aaa; font-size: 11px; }
 """
 
+FILTER_JS = """
+(function () {
+  var current = 'all';
+  document.querySelectorAll('.filter-btn').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      current = this.dataset.cat;
+      document.querySelectorAll('.filter-btn').forEach(function (b) {
+        b.classList.toggle('active', b.dataset.cat === current);
+      });
+      document.querySelectorAll('.section').forEach(function (section) {
+        var rows = section.querySelectorAll('.row');
+        var visible = 0;
+        rows.forEach(function (row) {
+          var show = current === 'all' || row.dataset.category === current;
+          row.classList.toggle('hidden', !show);
+          if (show) visible++;
+        });
+        section.classList.toggle('hidden', visible === 0);
+      });
+    });
+  });
+}());
+"""
+
 
 def x(s):
     return html.escape(s or "")
 
 
-def shell(active, body, generated):
+def shell(active, body, generated, categories=None):
     try:
         gen_str = datetime.fromisoformat(generated).strftime(f"%B %-d, %Y")
     except Exception:
@@ -71,6 +112,17 @@ def shell(active, body, generated):
 
     d_cls = "active" if active == "date" else ""
     v_cls = "active" if active == "venue" else ""
+
+    if categories:
+        btns = "\n  ".join(
+            f'<button class="filter-btn{" active" if cat == "all" else ""}" data-cat="{cat}">{cat}</button>'
+            for cat in ["all"] + sorted(categories)
+        )
+        filter_bar = f'<div class="filter-bar"><span>filter:</span>\n  {btns}\n</div>'
+        script = f"<script>{FILTER_JS}</script>"
+    else:
+        filter_bar = ""
+        script = ""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -87,8 +139,10 @@ def shell(active, body, generated):
   <a href="index.html" class="{d_cls}">by date</a>
   <a href="by-venue.html" class="{v_cls}">by venue</a>
 </nav>
+{filter_bar}
 {body}
 <footer>updated {gen_str} &nbsp;&mdash;&nbsp; * = going or interested</footer>
+{script}
 </body>
 </html>"""
 
@@ -151,8 +205,9 @@ def build_by_date(data):
             f'{rows}\n</div>'
         )
 
+    categories = sorted({e.get("category", "") for e in data["events"] if e.get("category")})
     body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
-    return shell("date", body, data.get("generated", ""))
+    return shell("date", body, data.get("generated", ""), categories)
 
 
 def build_by_venue(data):
@@ -169,8 +224,9 @@ def build_by_venue(data):
             f'{rows}\n</div>'
         )
 
+    categories = sorted({e.get("category", "") for e in data["events"] if e.get("category")})
     body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
-    return shell("venue", body, data.get("generated", ""))
+    return shell("venue", body, data.get("generated", ""), categories)
 
 
 if __name__ == "__main__":
