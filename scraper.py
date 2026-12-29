@@ -1492,6 +1492,10 @@ _ARTS_KEYWORDS = re.compile(
     r'painting|drawing|sculpture|ceramics|pottery|artist\s+talk|art\s+talk)\b',
     re.IGNORECASE,
 )
+_CLASS_KEYWORDS = re.compile(
+    r'\b(lesson|lessons|class|classes|workshop|workshops|course|courses|instruction|tutorial)\b',
+    re.IGNORECASE,
+)
 _THEATER_KEYWORDS = re.compile(
     r'\b(theater|theatre|play|musical|improv|stand.?up|puppet|storytelling|spoken\s+word)\b',
     re.IGNORECASE,
@@ -1507,6 +1511,8 @@ def _categorize(title, default=""):
     t = title or ""
     if _FITNESS_KEYWORDS.search(t):
         return "fitness"
+    if _CLASS_KEYWORDS.search(t):
+        return "class"
     if _MOVIE_KEYWORDS.search(t):
         return "movie"
     if _THEATER_KEYWORDS.search(t):
