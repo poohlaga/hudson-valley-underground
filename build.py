@@ -48,6 +48,7 @@ nav .active { font-weight: bold; color: #111; text-decoration: none; }
 .artist { }
 .pick .artist::before { content: "* "; color: #c00; font-weight: bold; }
 .support { color: #999; font-size: 11px; }
+.cat { color: #999; font-size: 11px; font-style: italic; }
 a { color: #00c; }
 a:visited { color: #551a8b; }
 .blocked { margin-top: 40px; border-top: 1px solid #eee; padding-top: 14px; }
@@ -94,28 +95,34 @@ def shell(active, body, generated):
 
 def row_by_date(e):
     pick = e.get("highlight") in ("Going", "Interested")
+    cat = (e.get("category") or "").lower()
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["venue"])}</span>'
     artist = f'<span class="artist">{x(e["artist"])}</span>'
     parts = [col1, artist]
     if e.get("support"):
         parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
+    if cat:
+        parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
         parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
-    return f'<div class="{cls}">{" &nbsp; ".join(parts)}</div>'
+    return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
 
 
 def row_by_venue(e):
     pick = e.get("highlight") in ("Going", "Interested")
+    cat = (e.get("category") or "").lower()
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["date"])}</span>'
     artist = f'<span class="artist">{x(e["artist"])}</span>'
     parts = [col1, artist]
     if e.get("support"):
         parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
+    if cat:
+        parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
         parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
-    return f'<div class="{cls}">{" &nbsp; ".join(parts)}</div>'
+    return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
 
 
 def blocked_html(blocked):

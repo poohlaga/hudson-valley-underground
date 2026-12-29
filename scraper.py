@@ -1,4 +1,5 @@
 import argparse
+import html
 import json
 import os
 import re
@@ -19,7 +20,7 @@ SHEET_ID = os.environ["SHEET_ID"]
 CREDENTIALS_FILE = os.path.join(os.path.dirname(__file__), "service_account.json")
 CACHE_FILE = os.path.join(os.path.dirname(__file__), "scrape_cache.json")
 CACHE_TTL_HOURS = 12
-SHEET_HEADER = ["Venue", "Artist", "Date", "Support", "Ticket Link", "Highlight", "Last Scraped"]
+SHEET_HEADER = ["Venue", "Artist", "Date", "Support", "Ticket Link", "Category", "Highlight", "Last Scraped"]
 
 HEADERS = {
     "User-Agent": (
@@ -173,7 +174,249 @@ def scrape_industrial_arts(url):
             date_str = ""
         links = e.get("tickets", {}).get("links", [])
         ticket_link = next((l["link"] for l in links if l.get("link")), None)
+        if not ticket_link and e.get("id"):
+            ticket_link = f"https://www.industrialartsbrewing.com/pages/visit-us#?event-id={e['id']}"
         events.append(_event(artist, date_str, None, ticket_link))
+    return events
+
+
+def scrape_magazzino(url):
+    """Magazzino Italian Art (Cold Spring) — Next.js / Contentful. Events are in
+    __NEXT_DATA__ pageProps.items; filter to type=Event and future dates only."""
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    nd = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.DOTALL)
+    if not nd:
+        return []
+    items = json.loads(nd.group(1)).get("props", {}).get("pageProps", {}).get("items", [])
+    today_str = date.today().isoformat()
+    events = []
+    for item in items:
+        if item.get("type") != "Event" or item.get("ongoing"):
+            continue
+        title = (item.get("title") or "").strip()
+        if not title:
+            continue
+        date_str = (item.get("date") or "")[:10]
+        if date_str and date_str < today_str:
+            continue
+        slug = item.get("slug", "")
+        ticket_link = f"https://www.magazzino.art/visit/events/{slug}" if slug else None
+        events.append(_event(title, date_str, None, ticket_link, category=_categorize(title, default="arts")))
+    return events
+
+
+def _scrape_filmbot(base_url, months=3):
+    """Fetch a Filmbot calendar across multiple months. base_url is the calendar root
+    (no trailing slash). Returns deduplicated events keyed by title, earliest date."""
+    from datetime import date as _date
+    today = _date.today()
+    seen = {}
+    for i in range(months):
+        yr = today.year + (today.month + i - 1) // 12
+        mo = (today.month + i - 1) % 12 + 1
+        url = base_url if i == 0 else f"{base_url}/{yr}-{mo:02d}"
+        try:
+            soup = _fetch(url)
+        except Exception:
+            continue
+        for day in soup.select("div.calendar-day[data-date]"):
+            date_str = day["data-date"]
+            for item in day.select("li.calendar-show-item[data-show-card]"):
+                card_html = html.unescape(item["data-show-card"])
+                card = BeautifulSoup(card_html, "html.parser")
+                title_el = card.find("h2")
+                link_el = card.find("a", href=re.compile(r"/movies/"))
+                title = title_el.get_text(strip=True) if title_el else None
+                link = link_el["href"] if link_el else None
+                if title and title not in seen:
+                    seen[title] = (date_str, link)
+    return seen
+
+
+def scrape_rosendale_theater(url):
+    seen = _scrape_filmbot("https://rosendaletheatre.org/calendar")
+    return [_event(t, d, None, l, category="movie") for t, (d, l) in seen.items()]
+
+
+def scrape_skate_time(url):
+    """Skate Time (Accord) — custom schedule API at /api/schedule.php.
+    Special events are in the 'specials' array."""
+    from urllib.parse import quote
+    r = cffi_requests.get("https://skatetimeny.com/api/schedule.php", impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    events = []
+    for e in r.json().get("specials", []):
+        if e.get("canceled") or e.get("closed"):
+            continue
+        title = e.get("title", "").strip()
+        if not title:
+            continue
+        date_str = e.get("date", "")[:10]
+        event_id = e.get("id", "")
+        tickets = e.get("tickets") or ""
+        if tickets:
+            ticket_link = tickets
+        elif event_id:
+            ticket_link = f"https://skatetimeny.com/tickets/?e={quote(event_id)}"
+        else:
+            ticket_link = None
+        events.append(_event(title, date_str, None, ticket_link))
+    return events
+
+
+def scrape_jazz_forum(url):
+    """Jazz Forum Arts (Tarrytown) — Spektrix API. Free events link to /visit/, paid to /event/."""
+    r = requests.get(
+        "https://events.jazzforumarts.org/jazzforumarts/api/v3/events",
+        headers=HEADERS, timeout=15,
+    )
+    r.raise_for_status()
+    events = []
+    for e in r.json():
+        if e.get("attribute_HideEvent"):
+            continue
+        artist = e.get("name", "").strip()
+        if not artist or _is_cancelled(artist):
+            continue
+        urgent = e.get("attribute_UrgentInfo", "") or ""
+        if "cancelled" in urgent.lower():
+            continue
+        date_str = (e.get("firstInstanceDateTime") or "")[:10]
+        event_id = e.get("id", "")
+        slug = event_id[:5].lower() if event_id else ""
+        if slug:
+            path = "visit" if e.get("attribute_FreeEvent") else "event"
+            ticket_link = f"https://jazzforumarts.org/{path}/{slug}"
+        else:
+            ticket_link = None
+        events.append(_event(artist, date_str, None, ticket_link))
+    return events
+
+
+def scrape_chapel_restoration(url):
+    """Chapel Restoration (Cold Spring) — WP Full Calendar / Events Manager AJAX.
+    Fetches 3 months; month param is 0-indexed. Filters weddings and rehearsals."""
+    from datetime import date as _date
+    today = _date.today()
+    _SKIP = re.compile(r'\b(wedding|rehearsal|bridal|private\s+event|private\s+rental)\b', re.IGNORECASE)
+    seen = set()
+    events = []
+    for i in range(3):
+        yr = today.year + (today.month - 1 + i) // 12
+        mo_zero = (today.month - 1 + i) % 12  # WP Full Calendar uses 0-indexed months
+        try:
+            r = requests.post(
+                "https://chapelrestoration.org/wp-admin/admin-ajax.php",
+                data={"action": "WP_FullCalendar", "type": "event",
+                      "month": mo_zero, "year": yr},
+                headers={**HEADERS, "X-Requested-With": "XMLHttpRequest"},
+                timeout=15,
+            )
+            r.raise_for_status()
+        except Exception:
+            continue
+        for e in r.json():
+            title = e.get("title", "").strip()
+            if not title or _SKIP.search(title):
+                continue
+            date_str = (e.get("start") or "")[:10]
+            key = (title, date_str)
+            if key in seen:
+                continue
+            seen.add(key)
+            events.append(_event(title, date_str, None, e.get("url") or None, category=_categorize(title, default="event")))
+    return events
+
+
+def scrape_beacon_movie_theater(url):
+    seen = _scrape_filmbot("https://beaconmovietheater.com/calendar")
+    return [_event(t, d, None, l, category="movie") for t, (d, l) in seen.items()]
+
+
+def scrape_alamo_drafthouse(url):
+    """Alamo Drafthouse Yonkers — Algolia search API. Credentials fetched fresh
+    from /s/mother/v1/app/server-info; films filtered by marketSlug:yonkers."""
+    info = requests.get(
+        "https://drafthouse.com/s/mother/v1/app/server-info",
+        headers=HEADERS, timeout=15,
+    ).json()["data"]["serverInfo"]
+    app_id = info["algoliaApplicationId"]
+    api_key = info["algoliaSearchOnlyApiKey"]
+
+    r = requests.post(
+        f"https://{app_id}-dsn.algolia.net/1/indexes/prod_presentations_by_showtime_asc/query",
+        headers={
+            "X-Algolia-Application-Id": app_id,
+            "X-Algolia-API-Key": api_key,
+            "Content-Type": "application/json",
+        },
+        json={
+            "query": "",
+            "filters": "marketSlug:yonkers",
+            "hitsPerPage": 500,
+            "attributesToRetrieve": ["title", "slug", "playingDates", "nextShowtimeUtc"],
+        },
+        timeout=15,
+    )
+    r.raise_for_status()
+    events = []
+    for hit in r.json().get("hits", []):
+        title = hit.get("title", "").strip()
+        if not title:
+            continue
+        dates = sorted(hit.get("playingDates", []))
+        date_str = dates[0] if dates else ""
+        slug = hit.get("slug", "")
+        ticket_link = f"https://drafthouse.com/yonkers/show/{slug}" if slug else None
+        is_event = re.search(r'\b(interactive|sing.?along|live show|live event|drag|q&a)\b', title, re.IGNORECASE)
+        cat = "event" if is_event else "movie"
+        events.append(_event(title, date_str, None, ticket_link, category=cat))
+    return events
+
+
+def scrape_jacob_burns(url):
+    """Jacob Burns Film Center — Tessitura AJAX API. Returns one entry per film
+    using the earliest scheduled date; deduplicates across the full schedule."""
+    r = requests.get(
+        "https://burnsfilmcenter.org/wp-admin/admin-ajax.php",
+        params={"action": "get_tessitura_schedule_by_date"},
+        headers={**HEADERS, "X-Requested-With": "XMLHttpRequest"},
+        timeout=15,
+    )
+    r.raise_for_status()
+    schedule = r.json().get("schedule", {})
+    # Collect earliest date per film (keyed by post ID)
+    seen = {}  # post_id -> {title, date_str, permalink}
+    for date_key in sorted(schedule.keys()):
+        date_str = f"{date_key[:4]}-{date_key[4:6]}-{date_key[6:]}"
+        for post_id, post in schedule[date_key].get("Posts", {}).items():
+            if post_id not in seen:
+                seen[post_id] = {
+                    "title": post.get("post_title", "").strip(),
+                    "date": date_str,
+                    "permalink": post.get("permalink", ""),
+                }
+    events = []
+    for item in seen.values():
+        if item["title"]:
+            events.append(_event(item["title"], item["date"], None, item["permalink"] or None, category="movie"))
+    return events
+
+
+def scrape_full_circle(url):
+    # Squarespace — link to event page directly (no external ticket links).
+    soup = _fetch(url)
+    events = []
+    for article in soup.find_all("article", class_="eventlist-event"):
+        title_el = article.select_one(".eventlist-title a")
+        artist = title_el.get_text(strip=True) if title_el else None
+        date_el = article.select_one("time.event-date") or article.select_one("time[datetime]")
+        date = date_el["datetime"] if date_el else None
+        href = title_el.get("href", "") if title_el else ""
+        event_link = ("https://www.fcgardiner.com" + href) if href.startswith("/") else href or None
+        if artist:
+            events.append(_event(artist, date, None, event_link, category=_categorize(artist)))
     return events
 
 
@@ -195,7 +438,7 @@ def scrape_the_grand(url):
         href = title_el.get("href", "") if title_el else ""
         event_link = ("https://thegrandcroton.com" + href) if href.startswith("/") else href or None
         if artist:
-            events.append(_event(artist, date, support, event_link))
+            events.append(_event(artist, date, support, event_link, category=_categorize(artist, default="music")))
     return events
 
 
@@ -968,6 +1211,69 @@ VENUES = [
         "city": "Beacon", "county": "Dutchess", "scraper_type": "Mahina / Shopify",
     },
     {
+        "name": "Magazzino Italian Art",
+        "url": "https://www.magazzino.art/visit/events",
+        "scraper": scrape_magazzino,
+        "cache_ttl_hours": 24,
+        "city": "Cold Spring", "county": "Putnam", "scraper_type": "Contentful / Next.js",
+    },
+    {
+        "name": "Rosendale Theatre",
+        "url": "https://rosendaletheatre.org/calendar/",
+        "scraper": scrape_rosendale_theater,
+        "cache_ttl_hours": 24,
+        "city": "Rosendale", "county": "Ulster", "scraper_type": "Filmbot / WordPress",
+    },
+    {
+        "name": "Skate Time",
+        "url": "https://skatetimeny.com/calendar/",
+        "scraper": scrape_skate_time,
+        "cache_ttl_hours": 24,
+        "city": "Accord", "county": "Ulster", "scraper_type": "Custom JSON API",
+    },
+    {
+        "name": "Jazz Forum",
+        "url": "https://jazzforumarts.org/events/",
+        "scraper": scrape_jazz_forum,
+        "cache_ttl_hours": 24,
+        "city": "Tarrytown", "county": "Westchester", "scraper_type": "Spektrix API",
+    },
+    {
+        "name": "Chapel Restoration",
+        "url": "https://chapelrestoration.org/calendar/",
+        "scraper": scrape_chapel_restoration,
+        "cache_ttl_hours": 24,
+        "city": "Cold Spring", "county": "Putnam", "scraper_type": "WP Full Calendar",
+    },
+    {
+        "name": "Beacon Movie Theater",
+        "url": "https://beaconmovietheater.com/calendar/",
+        "scraper": scrape_beacon_movie_theater,
+        "cache_ttl_hours": 24,
+        "city": "Beacon", "county": "Dutchess", "scraper_type": "Filmbot / WordPress",
+    },
+    {
+        "name": "Alamo Drafthouse Yonkers",
+        "url": "https://drafthouse.com/yonkers?showCalendar=true#now-playing",
+        "scraper": scrape_alamo_drafthouse,
+        "cache_ttl_hours": 24,
+        "city": "Yonkers", "county": "Westchester", "scraper_type": "Algolia API",
+    },
+    {
+        "name": "Jacob Burns Film Center",
+        "url": "https://burnsfilmcenter.org/film/calendar/",
+        "scraper": scrape_jacob_burns,
+        "cache_ttl_hours": 24,
+        "city": "Pleasantville", "county": "Westchester", "scraper_type": "Tessitura API",
+    },
+    {
+        "name": "Full Circle",
+        "url": "https://www.fcgardiner.com/events",
+        "scraper": scrape_full_circle,
+        "cache_ttl_hours": 24,
+        "city": "Gardiner", "county": "Ulster", "scraper_type": "Squarespace",
+    },
+    {
         "name": "Lucky Dog",
         "url": "https://www.luckydogbeacon.com/events",
         "scraper": scrape_lucky_dog,
@@ -1074,12 +1380,86 @@ BLOCKED_VENUES = [
         "city": "Beacon", "county": "Dutchess", "scraper_type": "Wix Events (TPA iframe)",
     },
     {
+        "name": "Kinosaito",
+        "url": "https://www.kinosaito.org/events",
+        "reason": "Closed for winter break Dec 21 2026 – Apr 2 2027 — revisit in April",
+        "city": "Verplanck", "county": "Westchester", "scraper_type": "Squarespace",
+    },
+    {
+        "name": "Four Brothers Drive-In",
+        "url": "https://playeatdrink.com/play/schedule-tickets/",
+        "reason": "Schedule currently empty — revisit when updated",
+        "city": "Amenia", "county": "Dutchess", "scraper_type": "Unknown",
+    },
+    {
+        "name": "Opus 40",
+        "url": "https://opus40.org/visiting/calendar/",
+        "reason": "Site appears broken — revisit when back up",
+        "city": "Saugerties", "county": "Ulster", "scraper_type": "Unknown",
+    },
+    {
+        "name": "Plan Bee Brewery",
+        "url": "https://www.planbeefarmbrewery.com/calendar",
+        "reason": "Opens March 2027 — no events listed yet; revisit then",
+        "city": "Poughkeepsie", "county": "Dutchess", "scraper_type": "Unknown",
+    },
+    {
+        "name": "Arrowood Brewery",
+        "url": "https://www.arrowoodfarms.com/",
+        "reason": "No events currently listed — revisit when updated",
+        "city": "Accord", "county": "Ulster", "scraper_type": "Unknown",
+    },
+    {
+        "name": "Happy Valley",
+        "url": "https://happyvalleybeacon.com/events",
+        "reason": "Events page showing outdated November flyers (image-only, no structured data); site points to Instagram for current listings — revisit when updated",
+        "city": "Beacon", "county": "Dutchess", "scraper_type": "Image flyers (unscrapeable)",
+    },
+    {
         "name": "Basilica Hudson",
         "url": "https://basilicahudson.org/events/",
         "reason": "Site returning events without dates — revisit when back up",
         "city": "Hudson", "county": "Columbia", "scraper_type": "Custom HTML",
     },
 ]
+
+
+# Default category per venue — used when a scraper doesn't set per-event category.
+# Per-event category (e.g. Alamo "event" vs "movie") always takes precedence.
+VENUE_DEFAULT_CATEGORIES = {
+    "Assembly Kingston":        "music",
+    "Bearsville Theater":       "music",
+    "Levon Helm Studios":       "music",
+    "Colony Woodstock":         "music",
+    "Tarrytown Music Hall":     "music",
+    "Paramount Hudson Valley":  "music",
+    "Daryl's House":            "music",
+    "Bethel Woods":             "music",
+    "Caramoor":                 "music",
+    "The Grand":                "music",
+    "The Falcon":               "music",
+    "Industrial Arts Brewing":  "music",
+    "Lucky Dog":                "music",
+    "Tubby's":                  "music",
+    "Green Growler":            "music",
+    "Crossroads":               "music",
+    "Capitol Theatre":          "music",
+    "Westchester Bluegrass Club": "music",
+    "Bowery Ballroom":          "music",
+    "Mercury Lounge":           "music",
+    "Le Poisson Rouge":         "music",
+    "Sony Hall":                "music",
+    "Knockdown Center":         "music",
+    "Jazz Forum":               "music",
+    "Full Circle":              "music",   # per-event fitness override via _categorize()
+    "Magazzino Italian Art":    "arts",
+    "Skate Time":               "fitness",
+    "Chapel Restoration":       "event",
+    "Jacob Burns Film Center":  "movie",
+    "Beacon Movie Theater":     "movie",
+    "Alamo Drafthouse Yonkers": "movie",
+    "Rosendale Theatre":        "movie",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -1092,12 +1472,61 @@ def _fetch(url):
     return BeautifulSoup(response.text, "html.parser")
 
 
-def _event(artist, date, support, ticket_link):
+_FITNESS_KEYWORDS = re.compile(
+    r'\b(yoga|pilates|barre|flow|sculpt|tone|stretch|meditation|hatha|vinyasa|'
+    r'spin|zumba|cardio|hiit|bootcamp|boot camp|core|mat class|fitness|movement|'
+    r'breathwork|sound bath|qi gong|qigong|tai chi|aerial|dance class)\b',
+    re.IGNORECASE,
+)
+_MOVIE_KEYWORDS = re.compile(
+    r'\b(film|movie|cinema|screening|documentary)\b',
+    re.IGNORECASE,
+)
+_MUSIC_KEYWORDS = re.compile(
+    r'\b(concert|live\s+music|recital|orchestra|quartet|trio|jazz|blues|folk|'
+    r'classical|opera|choir|band|sing.?along)\b',
+    re.IGNORECASE,
+)
+_ARTS_KEYWORDS = re.compile(
+    r'\b(exhibition|gallery|opening\s+reception|art\s+show|workshop|craft|'
+    r'painting|drawing|sculpture|ceramics|pottery|artist\s+talk|art\s+talk)\b',
+    re.IGNORECASE,
+)
+_THEATER_KEYWORDS = re.compile(
+    r'\b(theater|theatre|play|musical|improv|stand.?up|puppet|storytelling|spoken\s+word)\b',
+    re.IGNORECASE,
+)
+_KIDS_KEYWORDS = re.compile(
+    r'\b(kids|children|family\s+friendly|family\s+show|youth|toddler)\b',
+    re.IGNORECASE,
+)
+
+
+def _categorize(title, default=""):
+    """Return a category string inferred from the event title, or `default` if no match."""
+    t = title or ""
+    if _FITNESS_KEYWORDS.search(t):
+        return "fitness"
+    if _MOVIE_KEYWORDS.search(t):
+        return "movie"
+    if _THEATER_KEYWORDS.search(t):
+        return "theater"
+    if _MUSIC_KEYWORDS.search(t):
+        return "music"
+    if _ARTS_KEYWORDS.search(t):
+        return "arts"
+    if _KIDS_KEYWORDS.search(t):
+        return "kids"
+    return default
+
+
+def _event(artist, date, support, ticket_link, category=None):
     return {
         "artist": artist,
         "date": date,
         "support": support,
         "ticket_link": ticket_link,
+        "category": category or "",
     }
 
 
@@ -1218,9 +1647,11 @@ def write_to_sheet(all_venue_events, scraped_at_map):
                 continue
             seen.add(key)
 
+            category = e.get("category") or VENUE_DEFAULT_CATEGORIES.get(venue_name, "")
             row = [
                 venue_name, artist, norm_date,
                 e["support"] or "", e["ticket_link"] or "",
+                category,
                 status_map.get(key, ""), scraped_at,
             ]
             if _is_recurring(artist):
@@ -1242,8 +1673,8 @@ def write_to_sheet(all_venue_events, scraped_at_map):
                 "sheetId": sheet.id,
                 "startRowIndex": 1,
                 "endRowIndex": len(rows),
-                "startColumnIndex": 5,
-                "endColumnIndex": 6,
+                "startColumnIndex": 6,
+                "endColumnIndex": 7,
             },
             "rule": {
                 "condition": {
@@ -1274,7 +1705,7 @@ def write_to_sheet(all_venue_events, scraped_at_map):
     highlighted.clear()
     highlighted.update([SHEET_HEADER], "A1")
     highlighted.update(
-        [['=IFERROR(SORT(FILTER(Events!A2:G,(Events!F2:F="Going")+(Events!F2:F="Interested")),6,TRUE),"")']],
+        [['=IFERROR(SORT(FILTER(Events!A2:H,(Events!G2:G="Going")+(Events!G2:G="Interested")),7,TRUE),"")']],
         "A2",
         value_input_option="USER_ENTERED",
     )
@@ -1340,12 +1771,12 @@ def write_to_sheet(all_venue_events, scraped_at_map):
             "generated": datetime.now().isoformat(),
             "events": [
                 {"venue": r[0], "artist": r[1], "date": r[2],
-                 "support": r[3], "ticket_link": r[4], "highlight": r[5]}
+                 "support": r[3], "ticket_link": r[4], "category": r[5], "highlight": r[6]}
                 for r in main_rows
             ],
             "recurring": [
                 {"venue": r[0], "artist": r[1], "date": r[2],
-                 "support": r[3], "ticket_link": r[4], "highlight": r[5]}
+                 "support": r[3], "ticket_link": r[4], "category": r[5], "highlight": r[6]}
                 for r in recurring_rows
             ],
             "blocked_venues": BLOCKED_VENUES,
