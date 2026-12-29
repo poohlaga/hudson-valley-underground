@@ -67,7 +67,7 @@ nav .active { font-weight: bold; color: #000; text-decoration: none; }
 .support { font-size: 11px; }
 .cat { font-size: 11px; font-style: italic; }
 a { color: #00c; }
-a:visited { color: #c00; }
+a:visited { color: #00c; }
 .blocked { margin-top: 40px; border-top: 1px solid #000; padding-top: 14px; }
 .blocked .section-head { font-style: italic; font-weight: normal; }
 .blocked .row { font-style: italic; }
@@ -138,6 +138,7 @@ def shell(active, body, generated, categories=None):
   <a href="index.html" class="{d_cls}">by date</a>
   <a href="by-venue.html" class="{v_cls}">by venue</a>
 </nav>
+<p class="sub">Don't see an event here you want on the list? Drop us a line at XXX</p>
 {filter_bar}
 {body}
 <footer>updated {gen_str} &nbsp;&mdash;&nbsp; * = going or interested</footer>
@@ -158,7 +159,7 @@ def row_by_date(e):
     if cat:
         parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
-        parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
+        parts.append(f'<a href="{x(e["ticket_link"])}" target="_blank" rel="noopener noreferrer">tickets</a>')
     return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
 
 
@@ -174,7 +175,7 @@ def row_by_venue(e):
     if cat:
         parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
-        parts.append(f'<a href="{x(e["ticket_link"])}">tickets</a>')
+        parts.append(f'<a href="{x(e["ticket_link"])}" target="_blank" rel="noopener noreferrer">tickets</a>')
     return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
 
 
