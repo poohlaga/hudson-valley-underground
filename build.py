@@ -58,10 +58,11 @@ nav .active { font-weight: bold; color: #000; text-decoration: none; }
     padding-bottom: 2px;
     margin-bottom: 5px;
 }
-.row { padding-left: 16px; }
+.row { display: flex; align-items: flex-start; padding-left: 16px; }
 .row.hidden { display: none; }
 .section.hidden { display: none; }
-.col1 { display: inline-block; width: 210px; vertical-align: top; }
+.col1 { flex: 0 0 220px; padding-right: 12px; }
+.row-content { flex: 1; }
 .artist { }
 .pick .artist::before { content: "* "; font-weight: bold; }
 .support { font-size: 11px; }
@@ -152,15 +153,15 @@ def row_by_date(e):
     cat = (e.get("category") or "").lower()
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["venue"])}</span>'
-    artist = f'<span class="artist">{x(e["artist"])}</span>'
-    parts = [col1, artist]
+    parts = [f'<span class="artist">{x(e["artist"])}</span>']
     if e.get("support"):
         parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
     if cat:
         parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
         parts.append(f'<a href="{x(e["ticket_link"])}" target="_blank" rel="noopener noreferrer">tickets</a>')
-    return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
+    content = f'<span class="row-content">{" &nbsp; ".join(parts)}</span>'
+    return f'<div class="{cls}" data-category="{x(cat)}">{col1}{content}</div>'
 
 
 def row_by_venue(e):
@@ -168,15 +169,15 @@ def row_by_venue(e):
     cat = (e.get("category") or "").lower()
     cls = "row pick" if pick else "row"
     col1 = f'<span class="col1">{x(e["date"])}</span>'
-    artist = f'<span class="artist">{x(e["artist"])}</span>'
-    parts = [col1, artist]
+    parts = [f'<span class="artist">{x(e["artist"])}</span>']
     if e.get("support"):
         parts.append(f'<span class="support">w/ {x(e["support"])}</span>')
     if cat:
         parts.append(f'<span class="cat">[{x(cat)}]</span>')
     if e.get("ticket_link"):
         parts.append(f'<a href="{x(e["ticket_link"])}" target="_blank" rel="noopener noreferrer">tickets</a>')
-    return f'<div class="{cls}" data-category="{x(cat)}">{" &nbsp; ".join(parts)}</div>'
+    content = f'<span class="row-content">{" &nbsp; ".join(parts)}</span>'
+    return f'<div class="{cls}" data-category="{x(cat)}">{col1}{content}</div>'
 
 
 def blocked_html(blocked):
