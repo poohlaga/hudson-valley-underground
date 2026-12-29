@@ -114,9 +114,10 @@ def shell(active, body, generated, categories=None):
     v_cls = "active" if active == "venue" else ""
 
     if categories:
+        ordered = ["music"] + sorted(c for c in categories if c != "music")
         btns = "\n  ".join(
             f'<button class="filter-btn{" active" if cat == "all" else ""}" data-cat="{cat}">{cat}</button>'
-            for cat in ["all"] + sorted(categories)
+            for cat in ["all"] + ordered
         )
         filter_bar = f'<div class="filter-bar"><span>filter:</span>\n  {btns}\n</div>'
         script = f"<script>{FILTER_JS}</script>"
