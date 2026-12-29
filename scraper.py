@@ -1904,7 +1904,7 @@ def _normalize_date(date_str):
     d = _parse_date(date_str)
     if d is None:
         return date_str
-    return d.strftime(f"%A, %B {d.day}, %Y")
+    return d.strftime(f"%A, %b {d.day}, %Y")
 
 
 def _filter_future(all_venue_events):
