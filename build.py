@@ -58,10 +58,10 @@ nav .active { font-weight: bold; color: #000; text-decoration: none; }
     padding-bottom: 2px;
     margin-bottom: 5px;
 }
-.row { padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row { padding-left: 16px; }
 .row.hidden { display: none; }
 .section.hidden { display: none; }
-.col1 { display: inline-block; width: 210px; overflow: hidden; }
+.col1 { display: inline-block; width: 210px; vertical-align: top; }
 .artist { }
 .pick .artist::before { content: "* "; font-weight: bold; }
 .support { font-size: 11px; }
