@@ -205,7 +205,7 @@ def build_by_date(data):
         )
 
     categories = sorted({e.get("category", "") for e in data["events"] if e.get("category")})
-    body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
+    body = "\n".join(sections)
     return shell("date", body, data.get("generated", ""), categories)
 
 
@@ -224,7 +224,7 @@ def build_by_venue(data):
         )
 
     categories = sorted({e.get("category", "") for e in data["events"] if e.get("category")})
-    body = "\n".join(sections) + blocked_html(data.get("blocked_venues", []))
+    body = "\n".join(sections)
     return shell("venue", body, data.get("generated", ""), categories)
 
 
