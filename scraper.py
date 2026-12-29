@@ -1512,7 +1512,7 @@ def _categorize(title, default=""):
     if _FITNESS_KEYWORDS.search(t):
         return "fitness"
     if _CLASS_KEYWORDS.search(t):
-        return "class"
+        return "event"
     if _MOVIE_KEYWORDS.search(t):
         return "movie"
     if _THEATER_KEYWORDS.search(t):
