@@ -66,8 +66,8 @@ nav .active { font-weight: bold; color: #000; text-decoration: none; }
 .pick .artist::before { content: "* "; font-weight: bold; }
 .support { font-size: 11px; }
 .cat { font-size: 11px; font-style: italic; }
-a { color: #000; }
-a:visited { color: #000; }
+a { color: #00c; }
+a:visited { color: #c00; }
 .blocked { margin-top: 40px; border-top: 1px solid #000; padding-top: 14px; }
 .blocked .section-head { font-style: italic; font-weight: normal; }
 .blocked .row { font-style: italic; }
