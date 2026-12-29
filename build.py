@@ -25,54 +25,53 @@ body {
     max-width: 920px;
     margin: 48px auto;
     padding: 0 24px;
-    color: #111;
+    color: #000;
     background: #fff;
 }
 h1 { font-size: 15px; font-weight: bold; letter-spacing: .1em; }
-.sub { color: #777; margin: 2px 0 18px; }
+.sub { color: #000; margin: 2px 0 18px; }
 nav { margin-bottom: 20px; }
-nav a { color: #00c; text-decoration: none; margin-right: 18px; }
-nav a:hover { text-decoration: underline; }
-nav .active { font-weight: bold; color: #111; text-decoration: none; }
+nav a { color: #000; text-decoration: underline; margin-right: 18px; }
+nav a:hover { text-decoration: none; }
+nav .active { font-weight: bold; color: #000; text-decoration: none; }
 .filter-bar { margin-bottom: 24px; }
-.filter-bar span { color: #777; margin-right: 8px; font-size: 11px; }
+.filter-bar span { color: #000; margin-right: 8px; font-size: 11px; }
 .filter-btn {
     background: none;
-    border: 1px solid #ccc;
+    border: 1px solid #000;
     font-family: "Courier New", Courier, monospace;
     font-size: 11px;
     padding: 1px 7px;
     margin-right: 5px;
     margin-bottom: 4px;
     cursor: pointer;
-    color: #555;
+    color: #000;
 }
-.filter-btn:hover { border-color: #888; color: #111; }
-.filter-btn.active { background: #111; color: #fff; border-color: #111; }
+.filter-btn:hover { background: #000; color: #fff; }
+.filter-btn.active { background: #000; color: #fff; }
 .section { margin-bottom: 20px; }
 .section-head {
     font-weight: bold;
     text-transform: uppercase;
     letter-spacing: .04em;
-    border-bottom: 1px solid #ddd;
+    border-bottom: 1px solid #000;
     padding-bottom: 2px;
     margin-bottom: 5px;
 }
 .row { padding-left: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row.hidden { display: none; }
 .section.hidden { display: none; }
-.col1 { display: inline-block; width: 210px; color: #555; overflow: hidden; }
+.col1 { display: inline-block; width: 210px; overflow: hidden; }
 .artist { }
-.pick .artist::before { content: "* "; color: #c00; font-weight: bold; }
-.support { color: #999; font-size: 11px; }
-.cat { color: #999; font-size: 11px; font-style: italic; }
-a { color: #00c; }
-a:visited { color: #551a8b; }
-.blocked { margin-top: 40px; border-top: 1px solid #eee; padding-top: 14px; }
-.blocked .section-head { color: #bbb; }
-.blocked .row { color: #aaa; }
-.blocked a { color: #aaa; }
-footer { margin-top: 48px; border-top: 1px solid #eee; padding-top: 8px; color: #aaa; font-size: 11px; }
+.pick .artist::before { content: "* "; font-weight: bold; }
+.support { font-size: 11px; }
+.cat { font-size: 11px; font-style: italic; }
+a { color: #000; }
+a:visited { color: #000; }
+.blocked { margin-top: 40px; border-top: 1px solid #000; padding-top: 14px; }
+.blocked .section-head { font-style: italic; font-weight: normal; }
+.blocked .row { font-style: italic; }
+footer { margin-top: 48px; border-top: 1px solid #000; padding-top: 8px; font-size: 11px; }
 """
 
 FILTER_JS = """
