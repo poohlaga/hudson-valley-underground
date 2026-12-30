@@ -1488,7 +1488,7 @@ VENUE_DEFAULT_CATEGORIES = {
     "Knockdown Center":         "music",
     "Jazz Forum":               "music",
     "Full Circle":              "music",   # per-event fitness override via _categorize()
-    "Magazzino Italian Art":    "arts",
+    "Magazzino Italian Art":    "event",
     "Skate Time":               "fitness",
     "Chapel Restoration":       "event",
     "Jacob Burns Film Center":  "movie",
@@ -1562,7 +1562,7 @@ def _categorize(title, default=""):
     if _MUSIC_KEYWORDS.search(t):
         return "music"
     if _ARTS_KEYWORDS.search(t):
-        return "arts"
+        return "event"
     if _KIDS_KEYWORDS.search(t):
         return "kids"
     return default
