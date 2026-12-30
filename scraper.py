@@ -1496,8 +1496,12 @@ _CLASS_KEYWORDS = re.compile(
     r'\b(lesson|lessons|class|classes|workshop|workshops|course|courses|instruction|tutorial)\b',
     re.IGNORECASE,
 )
+_EVENT_KEYWORDS = re.compile(
+    r'\b(comedy|improv|stand.?up|paint\s*[&]\s*sip|paint\s+and\s+sip|art\s+club|artist\s+lab)\b',
+    re.IGNORECASE,
+)
 _THEATER_KEYWORDS = re.compile(
-    r'\b(theater|theatre|play|musical|improv|stand.?up|puppet|storytelling|spoken\s+word)\b',
+    r'\b(theater|theatre|play|musical|puppet|storytelling|spoken\s+word)\b',
     re.IGNORECASE,
 )
 _KIDS_KEYWORDS = re.compile(
@@ -1512,6 +1516,8 @@ def _categorize(title, default=""):
     if _FITNESS_KEYWORDS.search(t):
         return "fitness"
     if _CLASS_KEYWORDS.search(t):
+        return "event"
+    if _EVENT_KEYWORDS.search(t):
         return "event"
     if _MOVIE_KEYWORDS.search(t):
         return "movie"
@@ -1552,7 +1558,7 @@ def _save_cache(cache):
 
 
 _CANCELLED_RE = re.compile(
-    r'\b(CANCEL+ED|SOLD[\s\-]?OUT|PRIVATE[\s\-]?EVENT)\b', re.IGNORECASE
+    r'\b(CANCEL+ED|SOLD[\s\-]?OUT|PRIVATE[\s\-]?EVENT|CLOSED)\b', re.IGNORECASE
 )
 
 def _is_cancelled(artist):
@@ -1653,7 +1659,8 @@ def write_to_sheet(all_venue_events, scraped_at_map):
                 continue
             seen.add(key)
 
-            category = e.get("category") or VENUE_DEFAULT_CATEGORIES.get(venue_name, "")
+            keyword_cat = _categorize(artist)
+            category = keyword_cat or e.get("category") or VENUE_DEFAULT_CATEGORIES.get(venue_name, "")
             row = [
                 venue_name, artist, norm_date,
                 e["support"] or "", e["ticket_link"] or "",
