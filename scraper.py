@@ -121,6 +121,34 @@ def scrape_lucky_dog(url):
     return events
 
 
+def scrape_the_ellis(url):
+    """The Ellis (Newburgh, NY) — Squarespace eventlist; requires Chrome TLS fingerprint."""
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    events = []
+    for article in soup.find_all("article", class_="eventlist-event"):
+        title_el = article.select_one("h1.eventlist-title a.eventlist-title-link")
+        artist = title_el.get_text(strip=True) if title_el else None
+        date_el = article.select_one("time.event-date")
+        date = date_el["datetime"] if date_el else None
+        desc_el = article.select_one("div.eventlist-description .sqs-html-content")
+        support = None
+        if desc_el:
+            h3 = desc_el.find("h3")
+            if h3:
+                support = h3.get_text(strip=True)
+        ticket_el = next(
+            (a for a in article.find_all("a", href=lambda h: h and h.startswith("http"))
+             if "ticket" in a.get_text(strip=True).lower()),
+            None,
+        )
+        ticket_link = ticket_el["href"] if ticket_el else None
+        if artist:
+            events.append(_event(artist, date, support, ticket_link))
+    return events
+
+
 def scrape_the_falcon(url):
     """The Falcon (Marlboro, NY) — Webflow CMS site. Homepage w-dyn-list contains all
     upcoming shows. select-show divs carry the year; show-wrapper divs carry the link.
@@ -1197,6 +1225,13 @@ VENUES = [
         "city": "Croton-on-Hudson", "county": "Westchester", "scraper_type": "Squarespace",
     },
     {
+        "name": "The Ellis",
+        "url": "https://theellisnewburgh.com/calendar",
+        "scraper": scrape_the_ellis,
+        "cache_ttl_hours": 24,
+        "city": "Newburgh", "county": "Orange", "scraper_type": "Squarespace",
+    },
+    {
         "name": "The Falcon",
         "url": "https://www.liveatthefalcon.com/",
         "scraper": scrape_the_falcon,
@@ -1437,6 +1472,7 @@ VENUE_DEFAULT_CATEGORIES = {
     "Bethel Woods":             "music",
     "Caramoor":                 "music",
     "The Grand":                "music",
+    "The Ellis":                "music",
     "The Falcon":               "music",
     "Industrial Arts Brewing":  "music",
     "Lucky Dog":                "music",
