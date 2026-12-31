@@ -73,6 +73,22 @@ a:visited { color: #00c; }
 .blocked .section-head { font-style: italic; font-weight: normal; }
 .blocked .row { font-style: italic; }
 footer { margin-top: 48px; border-top: 1px solid #000; padding-top: 8px; font-size: 11px; }
+
+@media (max-width: 700px) {
+    .col1 { flex: 0 0 160px; }
+}
+
+@media (max-width: 520px) {
+    body { margin: 20px auto; padding: 0 14px; font-size: 14px; }
+    h1 { font-size: 14px; }
+    nav { margin-bottom: 14px; }
+    .filter-bar { margin-bottom: 16px; }
+    .filter-btn { font-size: 12px; padding: 2px 8px; margin-bottom: 6px; }
+    .row { flex-direction: column; padding-left: 6px; margin-bottom: 8px; }
+    .col1 { flex: none; width: auto; padding-right: 0; font-size: 11px; color: #555; }
+    .section { margin-bottom: 24px; }
+    .section-head { font-size: 12px; }
+}
 """
 
 FILTER_JS = """
