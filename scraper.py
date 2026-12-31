@@ -1540,12 +1540,6 @@ _THEATER_KEYWORDS = re.compile(
     r'\b(theater|theatre|play|musical|puppet|storytelling|spoken\s+word)\b',
     re.IGNORECASE,
 )
-_KIDS_KEYWORDS = re.compile(
-    r'\b(kids|children|family\s+friendly|family\s+show|youth|toddler)\b',
-    re.IGNORECASE,
-)
-
-
 def _categorize(title, default=""):
     """Return a category string inferred from the event title, or `default` if no match."""
     t = title or ""
@@ -1563,8 +1557,6 @@ def _categorize(title, default=""):
         return "music"
     if _ARTS_KEYWORDS.search(t):
         return "event"
-    if _KIDS_KEYWORDS.search(t):
-        return "kids"
     return default
 
 
