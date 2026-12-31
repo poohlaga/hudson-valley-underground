@@ -1552,7 +1552,7 @@ def _categorize(title, default=""):
     if _MOVIE_KEYWORDS.search(t):
         return "movie"
     if _THEATER_KEYWORDS.search(t):
-        return "theater"
+        return "event"
     if _MUSIC_KEYWORDS.search(t):
         return "music"
     if _ARTS_KEYWORDS.search(t):
