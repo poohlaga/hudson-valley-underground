@@ -114,7 +114,8 @@ def shell(active, body, generated, categories=None):
     v_cls = "active" if active == "venue" else ""
 
     if categories:
-        ordered = ["music"] + sorted(c for c in categories if c != "music")
+        priority = ["music", "movie", "event", "fitness"]
+        ordered = [c for c in priority if c in categories] + sorted(c for c in categories if c not in priority)
         btns = "\n  ".join(
             f'<button class="filter-btn{" active" if cat == "all" else ""}" data-cat="{cat}">{cat}</button>'
             for cat in ["all"] + ordered
