@@ -121,6 +121,25 @@ def scrape_lucky_dog(url):
     return events
 
 
+def scrape_hilltop_hanover(url):
+    """Hilltop Hanover Farm (Yorktown) — Westchester Parks Tribe Events Calendar.
+    Requires Chrome TLS fingerprint; no external ticket links, links to event page."""
+    r = cffi_requests.get(url, impersonate="chrome", timeout=15)
+    r.raise_for_status()
+    soup = BeautifulSoup(r.text, "html.parser")
+    events = []
+    for article in soup.find_all("article", class_="tribe-events-calendar-list__event"):
+        title_el = article.select_one("h4.tribe-events-calendar-list__event-title a")
+        if not title_el:
+            continue
+        artist = title_el.get_text(strip=True)
+        date_el = article.select_one("time[datetime]")
+        date_str = date_el["datetime"] if date_el else None
+        event_link = title_el.get("href") or None
+        events.append(_event(artist, date_str, None, event_link))
+    return events
+
+
 def scrape_the_ellis(url):
     """The Ellis (Newburgh, NY) — Squarespace eventlist; requires Chrome TLS fingerprint."""
     r = cffi_requests.get(url, impersonate="chrome", timeout=15)
@@ -1225,6 +1244,13 @@ VENUES = [
         "city": "Croton-on-Hudson", "county": "Westchester", "scraper_type": "Squarespace",
     },
     {
+        "name": "Hilltop Hanover Farm",
+        "url": "https://parksevents.westchestergov.com/events/list/?tribe_venues%5B0%5D=95&hide_subsequent_recurrences=1",
+        "scraper": scrape_hilltop_hanover,
+        "cache_ttl_hours": 24,
+        "city": "Yorktown", "county": "Westchester", "scraper_type": "Tribe Events Calendar",
+    },
+    {
         "name": "The Ellis",
         "url": "https://theellisnewburgh.com/calendar",
         "scraper": scrape_the_ellis,
@@ -1472,6 +1498,7 @@ VENUE_DEFAULT_CATEGORIES = {
     "Bethel Woods":             "music",
     "Caramoor":                 "music",
     "The Grand":                "music",
+    "Hilltop Hanover Farm":     "event",
     "The Ellis":                "music",
     "The Falcon":               "music",
     "Industrial Arts Brewing":  "music",
